@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Matrix
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -14,9 +15,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +80,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,16 +96,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.graphics.shapes.CornerRounding
+import androidx.graphics.shapes.Morph
+import androidx.graphics.shapes.RoundedPolygon
+import androidx.graphics.shapes.rectangle
+import androidx.graphics.shapes.star
+import androidx.graphics.shapes.toPath
 import com.family.vpn.ui.theme.FamilyVpnTheme
 import com.family.vpn.ui.theme.LocalVpnStatusColors
 import kotlinx.coroutines.Dispatchers
@@ -490,6 +524,29 @@ fun FamilyVpnScreen() {
     }
 }
 
+private class MorphPolygonShape(
+    private val morph: Morph,
+    private val progress: Float,
+    private val rotationDegrees: Float = 0f
+) : Shape {
+    private val matrix = Matrix()
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val path = morph.toPath(progress.coerceIn(0f, 1f))
+        matrix.reset()
+        if (rotationDegrees != 0f) {
+            matrix.postRotate(rotationDegrees, 0.5f, 0.5f)
+        }
+        matrix.postScale(size.width, size.height)
+        path.transform(matrix)
+        return Outline.Generic(path.asComposePath())
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FamilyVpnScreenContent(
@@ -508,6 +565,7 @@ fun FamilyVpnScreenContent(
     onTargetBoundsChanged: (WalkthroughTarget, Rect) -> Unit = { _, _ -> }
 ) {
     val statusColors = LocalVpnStatusColors.current
+    val haptics = LocalHapticFeedback.current
 
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
     LaunchedEffect(tunnelState.isConnected, tunnelState.connectedSinceMillis) {
@@ -522,6 +580,35 @@ fun FamilyVpnScreenContent(
         }
     }
 
+    val screenBackground by animateColorAsState(
+        targetValue = if (tunnelState.isConnected) {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = MaterialTheme.motionScheme.slowEffectsSpec(),
+        label = "screenBackground"
+    )
+
+    val brandBadgeContainer by animateColorAsState(
+        targetValue = if (tunnelState.isConnected) {
+            statusColors.connectedContainer
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "brandBadgeBg"
+    )
+    val brandBadgeContent by animateColorAsState(
+        targetValue = if (tunnelState.isConnected) {
+            statusColors.onConnectedContainer
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "brandBadgeFg"
+    )
+
     val displayedMessage = tunnelState.errorMessage ?: localStatusMessage
     val showTryNextAction = tunnelState.errorMessage != null &&
         selectedSource != SelectedServerSource.WIREGUARD &&
@@ -531,7 +618,7 @@ fun FamilyVpnScreenContent(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface
+        color = screenBackground
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -558,17 +645,26 @@ fun FamilyVpnScreenContent(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(38.dp),
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
+                            color = brandBadgeContainer,
+                            contentColor = brandBadgeContent
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                AnimatedContent(
+                                    targetState = tunnelState.isConnected,
+                                    transitionSpec = {
+                                        (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith
+                                            (fadeOut() + scaleOut(targetScale = 0.8f))
+                                    },
+                                    label = "brandIconAnim"
+                                ) { connected ->
+                                    Icon(
+                                        imageVector = if (connected) Icons.Default.GppGood else Icons.Default.Shield,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
@@ -589,7 +685,10 @@ fun FamilyVpnScreenContent(
                         }
 
                         FilledTonalIconButton(
-                            onClick = onRefreshFreeServers,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRefreshFreeServers()
+                            },
                             enabled = !isLoadingFreeServers,
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -615,10 +714,10 @@ fun FamilyVpnScreenContent(
                     }
                 }
 
-                // Clean Flat Center Control
+                // Lively Flat Center Hero
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(vertical = 20.dp)
+                    modifier = Modifier.padding(vertical = 18.dp)
                 ) {
                     NativeStatusPill(
                         status = tunnelState.status,
@@ -627,50 +726,74 @@ fun FamilyVpnScreenContent(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text(
-                        text = when {
-                            tunnelState.isConnected -> formatDuration(elapsedSeconds)
-                            tunnelState.status == VpnConnectionStatus.CONNECTING && tunnelState.isReconnecting -> "Reconnecting"
-                            tunnelState.status == VpnConnectionStatus.CONNECTING -> "Connecting"
-                            tunnelState.status == VpnConnectionStatus.DISCONNECTING -> "Disconnecting"
-                            else -> "Not connected"
+                    val headlineState = when {
+                        tunnelState.isConnected -> "timer"
+                        tunnelState.status == VpnConnectionStatus.CONNECTING && tunnelState.isReconnecting -> "Reconnecting"
+                        tunnelState.status == VpnConnectionStatus.CONNECTING -> "Connecting"
+                        tunnelState.status == VpnConnectionStatus.DISCONNECTING -> "Disconnecting"
+                        else -> "Not connected"
+                    }
+
+                    AnimatedContent(
+                        targetState = headlineState,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + slideInVertically { it / 4 }) togetherWith
+                                (fadeOut(tween(150)) + slideOutVertically { -it / 4 })
                         },
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                        label = "headlineTransition"
+                    ) { state ->
+                        Text(
+                            text = if (state == "timer") formatDuration(elapsedSeconds) else state,
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    Text(
-                        text = when {
-                            tunnelState.isConnected ->
-                                tunnelState.activeServerName ?: "Your connection is protected"
-                            tunnelState.status == VpnConnectionStatus.CONNECTING ->
-                                tunnelState.statusDetail ?: "Finding fastest server..."
-                            tunnelState.status == VpnConnectionStatus.DISCONNECTING ->
-                                "Closing VPN tunnel..."
-                            selectedSource == SelectedServerSource.SMART_AUTO ->
-                                "Smart Auto picks the fastest server for you"
-                            else ->
-                                "Tap the button below to connect"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (tunnelState.isConnected) {
-                            statusColors.connectedAccent
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val subtitleText = when {
+                        tunnelState.isConnected ->
+                            tunnelState.activeServerName ?: "Your connection is protected"
+                        tunnelState.status == VpnConnectionStatus.CONNECTING ->
+                            tunnelState.statusDetail ?: "Finding fastest server..."
+                        tunnelState.status == VpnConnectionStatus.DISCONNECTING ->
+                            "Closing VPN tunnel..."
+                        selectedSource == SelectedServerSource.SMART_AUTO ->
+                            "Smart Auto picks the fastest server for you"
+                        else ->
+                            "Tap the button below to connect"
+                    }
 
-                    Spacer(modifier = Modifier.height(32.dp))
+                    AnimatedContent(
+                        targetState = subtitleText,
+                        transitionSpec = {
+                            fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                        },
+                        label = "subtitleTransition"
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (tunnelState.isConnected) {
+                                statusColors.connectedAccent
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                    NativeFlatPowerButton(
+                    Spacer(modifier = Modifier.height(28.dp))
+
+                    NativeLivelyPowerButton(
                         status = tunnelState.status,
-                        onClick = onTogglePower,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onTogglePower()
+                        },
                         onButtonBoundsChanged = { rect ->
                             onTargetBoundsChanged(WalkthroughTarget.POWER_BUTTON, rect)
                         }
@@ -689,7 +812,10 @@ fun FamilyVpnScreenContent(
                             message = displayedMessage,
                             isError = tunnelState.errorMessage != null,
                             showTryNextAction = showTryNextAction,
-                            onTryNext = onTryNextFreeServer
+                            onTryNext = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTryNextFreeServer()
+                            }
                         )
                     }
 
@@ -704,6 +830,7 @@ fun FamilyVpnScreenContent(
                             onTargetBoundsChanged(WalkthroughTarget.SERVER_CARD, coords.boundsInRoot())
                         },
                         onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenServerBrowser(
                                 if (selectedSource == SelectedServerSource.WIREGUARD) 1 else 0
                             )
@@ -715,6 +842,7 @@ fun FamilyVpnScreenContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun NativeStatusPill(
     status: VpnConnectionStatus,
@@ -722,24 +850,50 @@ private fun NativeStatusPill(
 ) {
     val statusColors = LocalVpnStatusColors.current
 
-    val containerColor = when (status) {
-        VpnConnectionStatus.CONNECTED -> statusColors.connectedContainer
-        VpnConnectionStatus.CONNECTING,
-        VpnConnectionStatus.DISCONNECTING -> statusColors.connectingContainer
-        VpnConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val contentColor = when (status) {
-        VpnConnectionStatus.CONNECTED -> statusColors.onConnectedContainer
-        VpnConnectionStatus.CONNECTING,
-        VpnConnectionStatus.DISCONNECTING -> statusColors.onConnectingContainer
-        VpnConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val dotColor = when (status) {
-        VpnConnectionStatus.CONNECTED -> statusColors.connectedAccent
-        VpnConnectionStatus.CONNECTING,
-        VpnConnectionStatus.DISCONNECTING -> statusColors.connectingAccent
-        VpnConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.outline
-    }
+    val containerColor by animateColorAsState(
+        targetValue = when (status) {
+            VpnConnectionStatus.CONNECTED -> statusColors.connectedContainer
+            VpnConnectionStatus.CONNECTING,
+            VpnConnectionStatus.DISCONNECTING -> statusColors.connectingContainer
+            VpnConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "pillContainer"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when (status) {
+            VpnConnectionStatus.CONNECTED -> statusColors.onConnectedContainer
+            VpnConnectionStatus.CONNECTING,
+            VpnConnectionStatus.DISCONNECTING -> statusColors.onConnectingContainer
+            VpnConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "pillContent"
+    )
+    val dotColor by animateColorAsState(
+        targetValue = when (status) {
+            VpnConnectionStatus.CONNECTED -> statusColors.connectedAccent
+            VpnConnectionStatus.CONNECTING,
+            VpnConnectionStatus.DISCONNECTING -> statusColors.connectingAccent
+            VpnConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.outline
+        },
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "pillDot"
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "liveDot")
+    val dotScale by infiniteTransition.animateFloat(
+        initialValue = 0.78f,
+        targetValue = 1.22f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (status == VpnConnectionStatus.CONNECTING) 650 else 1500,
+                easing = FastOutSlowInEasing
+            ),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dotScale"
+    )
 
     val label = when (status) {
         VpnConnectionStatus.CONNECTED -> "Protected"
@@ -761,35 +915,122 @@ private fun NativeStatusPill(
             Box(
                 modifier = Modifier
                     .size(8.dp)
+                    .graphicsLayer {
+                        val s = if (status != VpnConnectionStatus.DISCONNECTED) dotScale else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(CircleShape)
                     .background(dotColor)
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge
-            )
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                },
+                label = "pillLabel"
+            ) { currentLabel ->
+                Text(
+                    text = currentLabel,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun NativeFlatPowerButton(
+private fun NativeLivelyPowerButton(
     status: VpnConnectionStatus,
     onClick: () -> Unit,
     onButtonBoundsChanged: (Rect) -> Unit = {}
 ) {
     val statusColors = LocalVpnStatusColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
 
-    // Clean flat Material 3 Expressive shape morph (no 3D shadows, no gradients, no glow)
-    val buttonCorner by animateDpAsState(
-        targetValue = when (status) {
-            VpnConnectionStatus.DISCONNECTED -> 48.dp
-            else -> 90.dp
-        },
+    // Pure flat Material 3 Expressive organic polygons (100% normalized to [0..1])
+    val idleSquircle = remember {
+        RoundedPolygon.rectangle(
+            width = 1f,
+            height = 1f,
+            rounding = CornerRounding(radius = 0.28f, smoothing = 0.6f)
+        ).normalized()
+    }
+    val connectingCookie = remember {
+        RoundedPolygon.star(
+            numVerticesPerRadius = 10,
+            radius = 1f,
+            innerRadius = 0.85f,
+            rounding = CornerRounding(radius = 0.28f)
+        ).normalized()
+    }
+    val connectedSeal = remember {
+        RoundedPolygon.star(
+            numVerticesPerRadius = 12,
+            radius = 1f,
+            innerRadius = 0.90f,
+            rounding = CornerRounding(radius = 0.35f)
+        ).normalized()
+    }
+
+    val morphIdleToConnecting = remember { Morph(idleSquircle, connectingCookie) }
+    val morphIdleToConnected = remember { Morph(idleSquircle, connectedSeal) }
+
+    val activeMorph = if (status == VpnConnectionStatus.CONNECTING || status == VpnConnectionStatus.DISCONNECTING) {
+        morphIdleToConnecting
+    } else {
+        morphIdleToConnected
+    }
+
+    val morphProgress by animateFloatAsState(
+        targetValue = if (status == VpnConnectionStatus.DISCONNECTED) 0f else 1f,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "flatPowerCorner"
+        label = "polygonMorph"
     )
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.93f else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "pressScale"
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "livelyMotion")
+    val slowSpin by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 20000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "slowSpin"
+    )
+    val connectingSpin by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "connectingSpin"
+    )
+    val flatPulseScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "flatPulseScale"
+    )
+
+    val rotationDegrees = when (status) {
+        VpnConnectionStatus.CONNECTED -> slowSpin
+        VpnConnectionStatus.CONNECTING,
+        VpnConnectionStatus.DISCONNECTING -> connectingSpin
+        VpnConnectionStatus.DISCONNECTED -> 0f
+    }
 
     val containerColor by animateColorAsState(
         targetValue = when (status) {
@@ -813,55 +1054,97 @@ private fun NativeFlatPowerButton(
         label = "powerContent"
     )
 
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .size(180.dp)
-            .onGloballyPositioned { coords ->
-                onButtonBoundsChanged(coords.boundsInRoot())
-            },
-        shape = RoundedCornerShape(buttonCorner),
-        color = containerColor,
-        contentColor = contentColor,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+    val animatedShape = MorphPolygonShape(
+        morph = activeMorph,
+        progress = morphProgress,
+        rotationDegrees = rotationDegrees
+    )
+
+    Box(
+        modifier = Modifier.size(212.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+        // Subtle flat tonal breathing backdrop only while connecting (no shadow, no gradient, no neon)
+        if (status == VpnConnectionStatus.CONNECTING || status == VpnConnectionStatus.DISCONNECTING) {
+            Box(
+                modifier = Modifier
+                    .size(188.dp)
+                    .graphicsLayer {
+                        scaleX = flatPulseScale
+                        scaleY = flatPulseScale
+                    }
+                    .clip(CircleShape)
+                    .background(statusColors.connectingContainer.copy(alpha = 0.45f))
+            )
+        }
+
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            modifier = Modifier
+                .size(186.dp)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .onGloballyPositioned { coords ->
+                    onButtonBoundsChanged(coords.boundsInRoot())
+                },
+            shape = animatedShape,
+            color = containerColor,
+            contentColor = contentColor,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
-            if (status == VpnConnectionStatus.CONNECTING || status == VpnConnectionStatus.DISCONNECTING) {
-                LoadingIndicator(
-                    color = contentColor,
-                    modifier = Modifier.size(52.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = if (status == VpnConnectionStatus.CONNECTED) {
-                        Icons.Default.GppGood
-                    } else {
-                        Icons.Default.PowerSettingsNew
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AnimatedContent(
+                    targetState = status,
+                    transitionSpec = {
+                        (fadeIn(tween(200)) + scaleIn(initialScale = 0.85f)) togetherWith
+                            (fadeOut(tween(150)) + scaleOut(targetScale = 0.85f))
                     },
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp)
+                    label = "powerIconAnim"
+                ) { currentStatus ->
+                    if (currentStatus == VpnConnectionStatus.CONNECTING ||
+                        currentStatus == VpnConnectionStatus.DISCONNECTING
+                    ) {
+                        LoadingIndicator(
+                            color = contentColor,
+                            modifier = Modifier.size(52.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (currentStatus == VpnConnectionStatus.CONNECTED) {
+                                Icons.Default.GppGood
+                            } else {
+                                Icons.Default.PowerSettingsNew
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = when (status) {
+                        VpnConnectionStatus.CONNECTED -> "Connected"
+                        VpnConnectionStatus.CONNECTING -> "Cancel"
+                        VpnConnectionStatus.DISCONNECTING -> "Stopping"
+                        VpnConnectionStatus.DISCONNECTED -> "Connect"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = when (status) {
-                    VpnConnectionStatus.CONNECTED -> "Connected"
-                    VpnConnectionStatus.CONNECTING -> "Cancel"
-                    VpnConnectionStatus.DISCONNECTING -> "Stopping"
-                    VpnConnectionStatus.DISCONNECTED -> "Connect"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun NativeLocationCard(
     selectedSource: SelectedServerSource,
@@ -900,11 +1183,50 @@ private fun NativeLocationCard(
         else -> "Private"
     }
 
+    val cardColor by animateColorAsState(
+        targetValue = if (tunnelState.isConnected) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "locationCardBg"
+    )
+
+    val titleText = when {
+        selectedSource == SelectedServerSource.WIREGUARD ->
+            selectedWireGuardProfile?.name ?: "Private WireGuard"
+        selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer != null ->
+            "Smart Auto • ${displayedFreeServer.countryLong}"
+        selectedSource == SelectedServerSource.SMART_AUTO ->
+            "Smart Auto (Fastest)"
+        displayedFreeServer != null ->
+            displayedFreeServer.countryLong
+        isLoadingFreeServers ->
+            "Loading servers..."
+        else ->
+            "Choose location"
+    }
+
+    val subtitleText = when {
+        selectedSource == SelectedServerSource.WIREGUARD ->
+            "Private WireGuard config"
+        selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer != null ->
+            "${displayedFreeServer.hostName} • Auto-reconnect"
+        selectedSource == SelectedServerSource.SMART_AUTO ->
+            if (freeServerCount > 0) "$freeServerCount free servers available"
+            else "Tests & picks fastest server"
+        displayedFreeServer != null ->
+            "${displayedFreeServer.hostName} • ${displayedFreeServer.transportProtocol}"
+        else ->
+            "Tap to browse free servers"
+    }
+
     Surface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = cardColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
     ) {
@@ -955,43 +1277,24 @@ private fun NativeLocationCard(
                 Spacer(modifier = Modifier.width(14.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            selectedSource == SelectedServerSource.WIREGUARD ->
-                                selectedWireGuardProfile?.name ?: "Private WireGuard"
-                            selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer != null ->
-                                "Smart Auto • ${displayedFreeServer.countryLong}"
-                            selectedSource == SelectedServerSource.SMART_AUTO ->
-                                "Smart Auto (Fastest)"
-                            displayedFreeServer != null ->
-                                displayedFreeServer.countryLong
-                            isLoadingFreeServers ->
-                                "Loading servers..."
-                            else ->
-                                "Choose location"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    AnimatedContent(
+                        targetState = titleText,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        label = "locationTitle"
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(2.dp))
 
                     Text(
-                        text = when {
-                            selectedSource == SelectedServerSource.WIREGUARD ->
-                                "Private WireGuard config"
-                            selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer != null ->
-                                "${displayedFreeServer.hostName} • Auto-reconnect"
-                            selectedSource == SelectedServerSource.SMART_AUTO ->
-                                if (freeServerCount > 0) "$freeServerCount free servers available"
-                                else "Tests & picks fastest server"
-                            displayedFreeServer != null ->
-                                "${displayedFreeServer.hostName} • ${displayedFreeServer.transportProtocol}"
-                            else ->
-                                "Tap to browse free servers"
-                        },
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1219,9 +1522,32 @@ private fun formatDuration(totalSeconds: Long): String {
     return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
 }
 
-@Preview(name = "Google Native Light", showSystemUi = true)
+@Preview(name = "Wallpaper Warm Coral (Light)", showSystemUi = true)
 @Composable
-private fun FamilyVpnLightPreview() {
+private fun FamilyVpnWallpaperLightPreview() {
+    val warmWallpaperScheme = lightColorScheme(
+        primary = Color(0xFF9C413B),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFFFDAD6),
+        onPrimaryContainer = Color(0xFF410002),
+        secondary = Color(0xFF775652),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFFFDAD6),
+        onSecondaryContainer = Color(0xFF2C1512),
+        tertiary = Color(0xFF715B2E),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFFDDFA6),
+        onTertiaryContainer = Color(0xFF261900),
+        surface = Color(0xFFFFF8F7),
+        onSurface = Color(0xFF231918),
+        onSurfaceVariant = Color(0xFF534341),
+        surfaceContainerLowest = Color(0xFFFFFFFF),
+        surfaceContainerLow = Color(0xFFFFF0EE),
+        surfaceContainer = Color(0xFFFCEAE7),
+        surfaceContainerHigh = Color(0xFFF6E4E1),
+        outline = Color(0xFF857371),
+        outlineVariant = Color(0xFFD8C2BF)
+    )
     val sampleServer = FreeVpnServer(
         id = "public-vpn-252-219.100.37.175",
         hostName = "public-vpn-252",
@@ -1237,7 +1563,7 @@ private fun FamilyVpnLightPreview() {
         ovpnConfig = "",
         transportProtocol = "TCP"
     )
-    FamilyVpnTheme(darkTheme = false, dynamicColor = false) {
+    FamilyVpnTheme(darkTheme = false, dynamicColor = false, colorSchemeOverride = warmWallpaperScheme) {
         FamilyVpnScreenContent(
             tunnelState = VpnTunnelState(status = VpnConnectionStatus.DISCONNECTED),
             selectedSource = SelectedServerSource.SMART_AUTO,
@@ -1255,7 +1581,7 @@ private fun FamilyVpnLightPreview() {
     }
 }
 
-@Preview(name = "Google Native Dark Connected", showSystemUi = true)
+@Preview(name = "Lively Connected (Dark)", showSystemUi = true)
 @Composable
 private fun FamilyVpnDarkConnectedPreview() {
     val sampleServer = FreeVpnServer(

@@ -3,6 +3,7 @@ package com.family.vpn.ui.theme
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
@@ -23,6 +24,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/**
+ * Semantic VPN status colors derived directly from the active Material 3 ColorScheme
+ * so every screen state harmonizes with the user's Android wallpaper (Material You)
+ * and system Light/Dark theme.
+ */
 @Immutable
 data class VpnStatusColors(
     val connectedContainer: Color,
@@ -36,33 +42,19 @@ data class VpnStatusColors(
     val signalWeak: Color
 )
 
-private val LightVpnStatusColors = VpnStatusColors(
-    connectedContainer = Color(0xFFC4EED0),
-    onConnectedContainer = Color(0xFF072711),
-    connectedAccent = Color(0xFF146C2E),
-    connectingContainer = Color(0xFFFFEFC7),
-    onConnectingContainer = Color(0xFF3E2800),
-    connectingAccent = Color(0xFFB06000),
-    signalGood = Color(0xFF146C2E),
-    signalMedium = Color(0xFFB06000),
-    signalWeak = Color(0xFFB3261E)
+private fun ColorScheme.toVpnStatusColors(): VpnStatusColors = VpnStatusColors(
+    connectedContainer = tertiaryContainer,
+    onConnectedContainer = onTertiaryContainer,
+    connectedAccent = tertiary,
+    connectingContainer = secondaryContainer,
+    onConnectingContainer = onSecondaryContainer,
+    connectingAccent = secondary,
+    signalGood = tertiary,
+    signalMedium = secondary,
+    signalWeak = error
 )
 
-private val DarkVpnStatusColors = VpnStatusColors(
-    connectedContainer = Color(0xFF0F5223),
-    onConnectedContainer = Color(0xFFC4EED0),
-    connectedAccent = Color(0xFF6DD58C),
-    connectingContainer = Color(0xFF563B00),
-    onConnectingContainer = Color(0xFFFFEFC7),
-    connectingAccent = Color(0xFFFCC934),
-    signalGood = Color(0xFF6DD58C),
-    signalMedium = Color(0xFFFCC934),
-    signalWeak = Color(0xFFF2B8B5)
-)
-
-val LocalVpnStatusColors = staticCompositionLocalOf { LightVpnStatusColors }
-
-// Clean Google Material 3 tonal palette (fallback for Android < 12 or previews)
+// Clean Google Material 3 tonal palette (fallback for Android < 12 or IDE previews)
 private val GoogleNativeLightColorScheme = lightColorScheme(
     primary = Color(0xFF0B57D0),
     onPrimary = Color(0xFFFFFFFF),
@@ -126,6 +118,10 @@ private val GoogleNativeDarkColorScheme = darkColorScheme(
     errorContainer = Color(0xFF8C1D18),
     onErrorContainer = Color(0xFFF9DEDC)
 )
+
+val LocalVpnStatusColors = staticCompositionLocalOf {
+    GoogleNativeLightColorScheme.toVpnStatusColors()
+}
 
 private val FamilyVpnShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
@@ -200,17 +196,18 @@ private val FamilyVpnTypography = Typography(
 fun FamilyVpnTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
+    colorSchemeOverride: ColorScheme? = null,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
+    val colorScheme = colorSchemeOverride ?: when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> GoogleNativeDarkColorScheme
         else -> GoogleNativeLightColorScheme
     }
-    val statusColors = if (darkTheme) DarkVpnStatusColors else LightVpnStatusColors
+    val statusColors = colorScheme.toVpnStatusColors()
 
     CompositionLocalProvider(LocalVpnStatusColors provides statusColors) {
         MaterialExpressiveTheme(
