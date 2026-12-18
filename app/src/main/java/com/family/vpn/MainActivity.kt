@@ -91,6 +91,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,11 +165,11 @@ fun FamilyVpnScreen() {
     var isLoadingFreeServers by remember { mutableStateOf(false) }
     var freeServersError by remember { mutableStateOf<String?>(null) }
 
-    var showServerBrowser by remember { mutableStateOf(false) }
-    var serverBrowserInitialTab by remember { mutableIntStateOf(0) }
-    var showStartGuide by remember { mutableStateOf(configManager.shouldShowStartGuide()) }
+    var showServerBrowser by rememberSaveable { mutableStateOf(false) }
+    var serverBrowserInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var showStartGuide by rememberSaveable { mutableStateOf(configManager.shouldShowStartGuide()) }
     var localStatusMessage by remember { mutableStateOf<String?>(null) }
-    var showPasteDialog by remember { mutableStateOf(false) }
+    var showPasteDialog by rememberSaveable { mutableStateOf(false) }
     var pendingConnectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var askedNotificationPermission by remember { mutableStateOf(false) }
 

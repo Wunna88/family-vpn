@@ -712,10 +712,20 @@ class FamilyOpenVpnService : VpnService() {
                 putExtra(EXTRA_SERVER_NAME, serverName)
                 putExtra(EXTRA_CONFIG, ovpnConfig)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                Log.e(TAG, "Unable to start FamilyOpenVpnService", err)
+                onStateCallback?.invoke(
+                    VpnConnectionStatus.DISCONNECTED,
+                    null,
+                    "Open Family VPN and tap Connect to reconnect.",
+                    true
+                )
             }
         }
 

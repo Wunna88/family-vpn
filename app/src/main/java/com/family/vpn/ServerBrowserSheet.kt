@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,10 +89,13 @@ fun ServerBrowserSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(initialTab) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedCountryCode by remember { mutableStateOf<String?>(null) }
-    var sortMode by remember { mutableStateOf(FreeServerSort.BEST) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCountryCode by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortModeName by rememberSaveable { mutableStateOf(FreeServerSort.BEST.name) }
+    val sortMode = remember(sortModeName) {
+        FreeServerSort.entries.firstOrNull { it.name == sortModeName } ?: FreeServerSort.BEST
+    }
 
     val countryCounts = remember(freeServers) {
         freeServers
@@ -237,7 +241,7 @@ fun ServerBrowserSheet(
                     selectedFreeServerId = if (selectedSource == SelectedServerSource.FREE_SERVER) selectedFreeServerId else null,
                     onSearchQueryChange = { searchQuery = it },
                     onSelectCountryCode = { selectedCountryCode = it },
-                    onSelectSortMode = { sortMode = it },
+                    onSelectSortMode = { sortModeName = it.name },
                     onSelectSmartAuto = onSelectSmartAuto,
                     onSelectServer = onSelectFreeServer,
                     onRetry = onRefreshFreeServers

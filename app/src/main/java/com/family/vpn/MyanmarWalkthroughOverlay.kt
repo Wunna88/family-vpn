@@ -1,5 +1,6 @@
 package com.family.vpn
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -7,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +51,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -70,7 +73,7 @@ private data class WalkthroughStep(
     val target: WalkthroughTarget,
     val title: String,
     val body: String,
-    val shape: SpotlightShape
+    val shape: SpotlightShape,
 )
 
 private val NATURAL_MYANMAR_STEPS = listOf(
@@ -99,26 +102,36 @@ private val NATURAL_MYANMAR_STEPS = listOf(
 fun MyanmarWalkthroughOverlay(
     targetBounds: Map<WalkthroughTarget, Rect>,
     initialDontShowAgain: Boolean,
-    onFinish: (dontShowAgain: Boolean) -> Unit
+    onFinish: (dontShowAgain: Boolean) -> Unit,
 ) {
-    var stepIndex by remember { mutableIntStateOf(0) }
-    var dontShowAgain by remember { mutableStateOf(initialDontShowAgain) }
+    var stepIndex by rememberSaveable { mutableIntStateOf(0) }
+    var dontShowAgain by rememberSaveable { mutableStateOf(initialDontShowAgain) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val step = NATURAL_MYANMAR_STEPS[stepIndex]
+    BackHandler {
+        if (stepIndex > 0) {
+            stepIndex--
+        } else {
+            onFinish(dontShowAgain)
+        }
+    }
+
+    val safeStepIndex = stepIndex.coerceIn(0, NATURAL_MYANMAR_STEPS.lastIndex)
+    val step = NATURAL_MYANMAR_STEPS[safeStepIndex]
     val density = LocalDensity.current
     val highlightColor = MaterialTheme.colorScheme.primary
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { containerSize = it }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = {}
-            )
+            ) {}
     ) {
-        val screenWidthPx = with(density) { maxWidth.toPx() }
-        val screenHeightPx = with(density) { maxHeight.toPx() }
+        val screenWidthPx = containerSize.width.toFloat().coerceAtLeast(1f)
+        val screenHeightPx = containerSize.height.toFloat().coerceAtLeast(1f)
         val padPx = with(density) { 8.dp.toPx() }
 
         val rawRect = targetBounds[step.target] ?: Rect(
@@ -131,8 +144,8 @@ fun MyanmarWalkthroughOverlay(
         val paddedRect = Rect(
             left = (rawRect.left - padPx).coerceAtLeast(8f),
             top = (rawRect.top - padPx).coerceAtLeast(8f),
-            right = (rawRect.right + padPx).coerceAtMost(screenWidthPx - 8f),
-            bottom = (rawRect.bottom + padPx).coerceAtMost(screenHeightPx - 8f)
+            right = (rawRect.right + padPx).coerceAtMost((screenWidthPx - 8f).coerceAtLeast(16f)),
+            bottom = (rawRect.bottom + padPx).coerceAtMost((screenHeightPx - 8f).coerceAtLeast(16f))
         )
 
         val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -197,7 +210,7 @@ fun MyanmarWalkthroughOverlay(
         }
 
         val targetCenterY = (paddedRect.top + paddedRect.bottom) / 2f
-        val showCardAtTop = targetCenterY > screenHeightPx * 0.56f
+        val showCardAtTop = targetCenterY > (screenHeightPx * 0.56f)
 
         Box(
             modifier = Modifier
@@ -238,10 +251,10 @@ fun MyanmarWalkthroughOverlay(
                                 Box(
                                     modifier = Modifier
                                         .height(6.dp)
-                                        .width(if (idx == stepIndex) 20.dp else 6.dp)
+                                        .width(if (idx == safeStepIndex) 20.dp else 6.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (idx == stepIndex) {
+                                            if (idx == safeStepIndex) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.outlineVariant
@@ -251,7 +264,7 @@ fun MyanmarWalkthroughOverlay(
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "${stepIndex + 1} / ${NATURAL_MYANMAR_STEPS.size}",
+                                text = "${safeStepIndex + 1} / ${NATURAL_MYANMAR_STEPS.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -316,21 +329,21 @@ fun MyanmarWalkthroughOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (stepIndex > 0) {
-                            TextButton(onClick = { stepIndex-- }) {
+                        if (safeStepIndex > 0) {
+                            TextButton(onClick = { stepIndex = safeStepIndex - 1 }) {
                                 Text(text = "နောက်သို့")
                             }
                         } else {
                             Spacer(modifier = Modifier.width(1.dp))
                         }
 
-                        val isLastStep = stepIndex == NATURAL_MYANMAR_STEPS.lastIndex
+                        val isLastStep = safeStepIndex == NATURAL_MYANMAR_STEPS.lastIndex
                         Button(
                             onClick = {
                                 if (isLastStep) {
                                     onFinish(dontShowAgain)
                                 } else {
-                                    stepIndex++
+                                    stepIndex = safeStepIndex + 1
                                 }
                             },
                             shape = CircleShape,
