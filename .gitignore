@@ -10,3 +10,4 @@ app/release/
 keystore.properties
 .DS_Store
 .kotlin/
+app/libs/*.aar

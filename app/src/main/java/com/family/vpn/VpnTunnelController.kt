@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class VpnProtocol {
+    VLESS_REALITY,
     OPENVPN,
     WIREGUARD
 }
@@ -36,12 +37,13 @@ data class VpnTunnelState(
     val status: VpnConnectionStatus = VpnConnectionStatus.DISCONNECTED,
     val activeProtocol: VpnProtocol? = null,
     val activeServerName: String? = null,
+    val activeStealthServer: VlessServer? = null,
     val activeFreeServer: FreeVpnServer? = null,
     val isAutoSelected: Boolean = false,
     val isReconnecting: Boolean = false,
     val statusDetail: String? = null,
     val connectedSinceMillis: Long? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
 ) {
     val isConnected: Boolean
         get() = status == VpnConnectionStatus.CONNECTED
@@ -53,7 +55,8 @@ data class VpnTunnelState(
 class VpnTunnelController(
     context: Context,
     private val wireGuardBackend: GoBackend,
-    private val vpnGateRepository: VpnGateRepository
+    private val vpnGateRepository: VpnGateRepository,
+    private val vlessRepository: VlessServerRepository,
 ) {
     private val appContext = context.applicationContext
     private val connectivityManager =
@@ -68,11 +71,19 @@ class VpnTunnelController(
     private var backgroundReconnectJob: Job? = null
     private var postConnectRefreshJob: Job? = null
 
-    private val recentlyFailedServerIds = LinkedHashSet<String>()
-    private var failoverQueue: MutableList<FreeVpnServer> = mutableListOf()
-    private var currentAttemptServer: FreeVpnServer? = null
+    // OpenVPN failover state
+    private val recentlyFailedOpenVpnIds = LinkedHashSet<String>()
+    private var openVpnFailoverQueue: MutableList<FreeVpnServer> = mutableListOf()
+    private var currentOpenVpnAttempt: FreeVpnServer? = null
+
+    // Stealth VLESS + REALITY failover state
+    private val recentlyFailedStealthIds = LinkedHashSet<String>()
+    private var stealthFailoverQueue: MutableList<VlessServer> = mutableListOf()
+    private var currentStealthAttempt: VlessServer? = null
+
     private var currentAttemptNumber: Int = 0
     private var isSmartFailoverActive: Boolean = false
+    private var smartPrefersStealth: Boolean = true
     private var shouldStayConnected: Boolean = false
     private var userCancelled: Boolean = false
     private var waitingForInternet: Boolean = false
@@ -89,7 +100,7 @@ class VpnTunnelController(
                     waitingForInternet = false
                     triggerBackgroundSmartRecovery(
                         delayMs = 900L,
-                        reason = "Network restored — finding best server..."
+                        reason = "Network restored — finding fastest server..."
                     )
                 }
             }
@@ -112,14 +123,18 @@ class VpnTunnelController(
                     Tunnel.State.TOGGLE -> VpnConnectionStatus.CONNECTING
                 }
                 _state.update { current ->
-                    if (current.activeProtocol == VpnProtocol.OPENVPN && current.status != VpnConnectionStatus.DISCONNECTED) {
+                    if (current.activeProtocol != null &&
+                        current.activeProtocol != VpnProtocol.WIREGUARD &&
+                        current.status != VpnConnectionStatus.DISCONNECTED
+                    ) {
                         current
                     } else {
                         current.copy(
                             status = mapped,
                             activeProtocol = if (mapped == VpnConnectionStatus.DISCONNECTED) null else VpnProtocol.WIREGUARD,
                             activeServerName = if (mapped == VpnConnectionStatus.DISCONNECTED) null else current.activeServerName,
-                            activeFreeServer = if (mapped == VpnConnectionStatus.DISCONNECTED) null else current.activeFreeServer,
+                            activeStealthServer = null,
+                            activeFreeServer = null,
                             isReconnecting = false,
                             statusDetail = null,
                             connectedSinceMillis = when (mapped) {
@@ -140,7 +155,16 @@ class VpnTunnelController(
             }
         }
         FamilyOpenVpnService.shouldKeepAliveForReconnect = {
-            shouldStayConnected && !userCancelled
+            shouldStayConnected && !userCancelled && !smartPrefersStealth
+        }
+
+        FamilyXrayVpnService.onStateCallback = { status, serverName, errorMessage, isUserOrRevoke ->
+            scope.launch {
+                handleXrayState(status, serverName, errorMessage, isUserOrRevoke)
+            }
+        }
+        FamilyXrayVpnService.shouldKeepAliveForReconnect = {
+            shouldStayConnected && !userCancelled && smartPrefersStealth
         }
     }
 
@@ -163,43 +187,103 @@ class VpnTunnelController(
     }
 
     /**
-     * Automatically probes the best candidate free servers from this device's network,
-     * selects the fastest reachable & most reliable relay, silently fails over across
-     * up to 4 verified candidates, and auto-recovers in the background if a relay drops.
+     * Smart Auto (Myanmar DPI-Resistant):
+     * 1. Probes Stealth VLESS + REALITY servers (private links first, then auto-updated REALITY relays)
+     *    using real Xray-core end-to-end HTTPS-204 verification.
+     * 2. Automatically falls back to OpenVPN (VPN Gate) only if no Stealth nodes are reachable.
+     * 3. Automatically switches servers in the background if a relay drops or Wi-Fi/4G changes.
      */
-    fun connectSmartAuto(servers: List<FreeVpnServer>? = null) {
+    fun connectSmartAuto(
+        stealthServers: List<VlessServer>? = null,
+        openVpnServers: List<FreeVpnServer>? = null,
+    ) {
         cancelActiveJobs()
         userCancelled = false
         shouldStayConnected = true
         waitingForInternet = false
         isSmartFailoverActive = true
+        smartPrefersStealth = true
         consecutiveBackgroundDrops = 0
-        failoverQueue.clear()
-        currentAttemptServer = null
+        stealthFailoverQueue.clear()
+        openVpnFailoverQueue.clear()
+        currentStealthAttempt = null
+        currentOpenVpnAttempt = null
         currentAttemptNumber = 0
         registerPhysicalNetworkMonitor()
 
         smartProbeJob = scope.launch {
             stopWireGuardIfNeeded()
-
+            stopOpenVpnIfRunning()
             if (userCancelled) return@launch
 
-            val pool = if (!servers.isNullOrEmpty()) servers else vpnGateRepository.getAvailableServers()
-            if (pool.isEmpty()) {
+            val stealthPool = if (!stealthServers.isNullOrEmpty()) {
+                stealthServers
+            } else {
+                vlessRepository.getAllStealthCandidates()
+            }
+
+            if (stealthPool.isNotEmpty()) {
+                val startedStealth = runStealthProbeAndConnect(
+                    pool = stealthPool,
+                    isBackgroundRecovery = false,
+                    initialDetail = "Testing Myanmar Stealth (REALITY) servers..."
+                )
+                if (startedStealth || userCancelled) return@launch
+            }
+
+            // Fallback to OpenVPN VPN Gate if zero Stealth nodes passed live probe
+            smartPrefersStealth = false
+            stopXrayIfRunning()
+            val ovpnPool = if (!openVpnServers.isNullOrEmpty()) {
+                openVpnServers
+            } else {
+                vpnGateRepository.getAvailableServers()
+            }
+
+            if (ovpnPool.isEmpty()) {
                 shouldStayConnected = false
                 isSmartFailoverActive = false
                 unregisterPhysicalNetworkMonitor()
                 _state.value = VpnTunnelState(
                     status = VpnConnectionStatus.DISCONNECTED,
-                    errorMessage = "No free servers loaded yet. Check your internet and tap Refresh."
+                    errorMessage = "No reachable servers found. Tap Refresh or paste a private vless:// link."
                 )
                 return@launch
             }
 
-            runSmartProbeAndConnect(
-                pool = pool,
+            runOpenVpnProbeAndConnect(
+                pool = ovpnPool,
                 isBackgroundRecovery = false,
-                initialDetail = "Testing fastest reliable servers..."
+                initialDetail = "Trying backup OpenVPN servers..."
+            )
+        }
+    }
+
+    fun connectStealthServer(server: VlessServer) {
+        scope.launch {
+            cancelActiveJobs()
+            userCancelled = false
+            shouldStayConnected = true
+            waitingForInternet = false
+            isSmartFailoverActive = false
+            smartPrefersStealth = true
+            consecutiveBackgroundDrops = 0
+            stealthFailoverQueue.clear()
+            openVpnFailoverQueue.clear()
+            currentOpenVpnAttempt = null
+            currentStealthAttempt = server
+            currentAttemptNumber = 1
+            registerPhysicalNetworkMonitor()
+
+            stopWireGuardIfNeeded()
+            stopOpenVpnIfRunning()
+
+            startStealthAttempt(
+                server = server,
+                isAuto = false,
+                isReconnecting = false,
+                timeoutMillis = STEALTH_CONNECT_TIMEOUT_MILLIS,
+                detail = "Connecting to ${server.displayName}..."
             )
         }
     }
@@ -211,13 +295,17 @@ class VpnTunnelController(
             shouldStayConnected = true
             waitingForInternet = false
             isSmartFailoverActive = false
+            smartPrefersStealth = false
             consecutiveBackgroundDrops = 0
-            failoverQueue.clear()
-            currentAttemptServer = server
+            stealthFailoverQueue.clear()
+            openVpnFailoverQueue.clear()
+            currentStealthAttempt = null
+            currentOpenVpnAttempt = server
             currentAttemptNumber = 1
             registerPhysicalNetworkMonitor()
 
             stopWireGuardIfNeeded()
+            stopXrayIfRunning()
 
             startOpenVpnAttempt(
                 server = server,
@@ -236,16 +324,14 @@ class VpnTunnelController(
             shouldStayConnected = false
             waitingForInternet = false
             isSmartFailoverActive = false
-            failoverQueue.clear()
-            currentAttemptServer = null
+            stealthFailoverQueue.clear()
+            openVpnFailoverQueue.clear()
+            currentStealthAttempt = null
+            currentOpenVpnAttempt = null
             unregisterPhysicalNetworkMonitor()
 
-            if (_state.value.activeProtocol == VpnProtocol.OPENVPN &&
-                _state.value.status != VpnConnectionStatus.DISCONNECTED
-            ) {
-                FamilyOpenVpnService.stop()
-                delay(300L)
-            }
+            stopXrayIfRunning()
+            stopOpenVpnIfRunning()
 
             _state.value = VpnTunnelState(
                 status = VpnConnectionStatus.CONNECTING,
@@ -286,8 +372,10 @@ class VpnTunnelController(
             waitingForInternet = false
             isSmartFailoverActive = false
             consecutiveBackgroundDrops = 0
-            failoverQueue.clear()
-            currentAttemptServer = null
+            stealthFailoverQueue.clear()
+            openVpnFailoverQueue.clear()
+            currentStealthAttempt = null
+            currentOpenVpnAttempt = null
             cancelActiveJobs()
             unregisterPhysicalNetworkMonitor()
 
@@ -303,10 +391,12 @@ class VpnTunnelController(
 
             try {
                 when (current.activeProtocol) {
+                    VpnProtocol.VLESS_REALITY -> FamilyXrayVpnService.stop()
                     VpnProtocol.OPENVPN -> FamilyOpenVpnService.stop()
                     VpnProtocol.WIREGUARD -> stopWireGuardIfNeeded()
                     null -> {
                         stopWireGuardIfNeeded()
+                        FamilyXrayVpnService.stop()
                         FamilyOpenVpnService.stop()
                     }
                 }
@@ -326,10 +416,257 @@ class VpnTunnelController(
         _state.update { it.copy(errorMessage = null) }
     }
 
-    private suspend fun runSmartProbeAndConnect(
+    // =========================================================================
+    // Stealth VLESS + REALITY Smart Probe & Failover
+    // =========================================================================
+
+    private suspend fun runStealthProbeAndConnect(
+        pool: List<VlessServer>,
+        isBackgroundRecovery: Boolean,
+        initialDetail: String,
+    ): Boolean {
+        if (userCancelled) return false
+
+        _state.value = VpnTunnelState(
+            status = VpnConnectionStatus.CONNECTING,
+            activeProtocol = VpnProtocol.VLESS_REALITY,
+            isAutoSelected = true,
+            isReconnecting = isBackgroundRecovery,
+            statusDetail = initialDetail,
+            errorMessage = null
+        )
+        FamilyXrayVpnService.updateStatusNotification(initialDetail)
+
+        var probeResult = vlessRepository.probeAndRankReachable(
+            servers = pool,
+            recentlyFailedIds = recentlyFailedStealthIds,
+            desiredVerifiedCount = MAX_SMART_FAILOVER_ATTEMPTS
+        )
+
+        if (userCancelled) return false
+
+        // If seed/cached pool had 0 working nodes, try fetching a fresh live list from CDN mirrors
+        if (probeResult.verifiedServers.isEmpty()) {
+            _state.update { it.copy(statusDetail = "Fetching fresh Stealth servers...") }
+            val fresh = runCatching { vlessRepository.fetchLiveFreeServers() }.getOrNull()
+            if (userCancelled) return false
+            if (!fresh.isNullOrEmpty()) {
+                probeResult = vlessRepository.probeAndRankReachable(
+                    servers = vlessRepository.getAllStealthCandidates(),
+                    recentlyFailedIds = recentlyFailedStealthIds,
+                    desiredVerifiedCount = MAX_SMART_FAILOVER_ATTEMPTS
+                )
+            }
+        }
+
+        if (userCancelled) return false
+
+        if (probeResult.measuredDelays.isNotEmpty()) {
+            vlessRepository.applyMeasuredDelays(probeResult.measuredDelays)
+        }
+
+        val topCandidates = probeResult.verifiedServers.take(MAX_SMART_FAILOVER_ATTEMPTS)
+        if (topCandidates.isEmpty()) {
+            return false
+        }
+
+        isSmartFailoverActive = true
+        smartPrefersStealth = true
+        currentAttemptNumber = 0
+        stealthFailoverQueue = topCandidates.toMutableList()
+        launchNextStealthCandidate(isBackgroundRecovery)
+        return true
+    }
+
+    private fun launchNextStealthCandidate(isBackgroundRecovery: Boolean) {
+        if (userCancelled) return
+        val next = stealthFailoverQueue.removeFirstOrNull()
+        if (next == null) {
+            if (shouldStayConnected && !userCancelled) {
+                scheduleBackgroundRecoveryRetry("Switching to fresh Stealth server...")
+            } else {
+                shouldStayConnected = false
+                isSmartFailoverActive = false
+                unregisterPhysicalNetworkMonitor()
+                FamilyXrayVpnService.stop()
+                _state.value = VpnTunnelState(
+                    status = VpnConnectionStatus.DISCONNECTED,
+                    errorMessage = "Could not connect to Stealth servers. Tap Refresh or paste a private vless:// link."
+                )
+            }
+            return
+        }
+
+        currentAttemptNumber++
+        currentStealthAttempt = next
+        val pingSuffix = next.measuredDelayMs?.let { " (${it} ms)" }.orEmpty()
+        val detail = when {
+            isBackgroundRecovery -> "Reconnecting • ${next.displayName}$pingSuffix"
+            currentAttemptNumber == 1 -> "Connecting • ${next.displayName}$pingSuffix"
+            else -> "Trying #${currentAttemptNumber} • ${next.displayName}$pingSuffix"
+        }
+        startStealthAttempt(
+            server = next,
+            isAuto = true,
+            isReconnecting = isBackgroundRecovery,
+            timeoutMillis = STEALTH_CONNECT_TIMEOUT_MILLIS,
+            detail = detail
+        )
+    }
+
+    private fun startStealthAttempt(
+        server: VlessServer,
+        isAuto: Boolean,
+        isReconnecting: Boolean,
+        timeoutMillis: Long,
+        detail: String,
+    ) {
+        connectTimeoutJob?.cancel()
+        _state.value = VpnTunnelState(
+            status = VpnConnectionStatus.CONNECTING,
+            activeProtocol = VpnProtocol.VLESS_REALITY,
+            activeServerName = server.displayName,
+            activeStealthServer = server,
+            isAutoSelected = isAuto,
+            isReconnecting = isReconnecting,
+            statusDetail = detail,
+            connectedSinceMillis = null,
+            errorMessage = null
+        )
+
+        val tunnelJson = VlessConfigParser.buildTunnelJson(server)
+        FamilyXrayVpnService.startOrSwitch(
+            context = appContext,
+            serverName = server.displayName,
+            configJson = tunnelJson
+        )
+        startStealthWatchdog(server, timeoutMillis, isReconnecting)
+    }
+
+    private fun startStealthWatchdog(
+        server: VlessServer,
+        timeoutMillis: Long,
+        isBackgroundRecovery: Boolean,
+    ) {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = scope.launch {
+            delay(timeoutMillis)
+            val current = _state.value
+            if (current.activeProtocol == VpnProtocol.VLESS_REALITY &&
+                current.status == VpnConnectionStatus.CONNECTING &&
+                currentStealthAttempt?.id == server.id
+            ) {
+                recordFailedStealth(server.id)
+                if (isSmartFailoverActive && stealthFailoverQueue.isNotEmpty() && !userCancelled) {
+                    launchNextStealthCandidate(isBackgroundRecovery)
+                } else if (shouldStayConnected && !userCancelled) {
+                    scheduleBackgroundRecoveryRetry("Stealth server slow — trying another...")
+                } else {
+                    shouldStayConnected = false
+                    isSmartFailoverActive = false
+                    unregisterPhysicalNetworkMonitor()
+                    FamilyXrayVpnService.stop()
+                    _state.value = VpnTunnelState(
+                        status = VpnConnectionStatus.DISCONNECTED,
+                        errorMessage = "${server.displayName} timed out. Try Smart Auto."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleXrayState(
+        status: VpnConnectionStatus,
+        serverName: String?,
+        errorMessage: String?,
+        isUserOrRevoke: Boolean,
+    ) {
+        val current = _state.value
+        if (current.activeProtocol != null &&
+            current.activeProtocol != VpnProtocol.VLESS_REALITY &&
+            status == VpnConnectionStatus.DISCONNECTED
+        ) {
+            return
+        }
+
+        when (status) {
+            VpnConnectionStatus.CONNECTED -> {
+                connectTimeoutJob?.cancel()
+                backgroundReconnectJob?.cancel()
+                waitingForInternet = false
+                consecutiveBackgroundDrops = 0
+                val activeServer = currentStealthAttempt ?: current.activeStealthServer
+                _state.value = VpnTunnelState(
+                    status = VpnConnectionStatus.CONNECTED,
+                    activeProtocol = VpnProtocol.VLESS_REALITY,
+                    activeServerName = serverName ?: activeServer?.displayName ?: current.activeServerName,
+                    activeStealthServer = activeServer,
+                    isAutoSelected = current.isAutoSelected,
+                    isReconnecting = false,
+                    statusDetail = null,
+                    connectedSinceMillis = current.connectedSinceMillis ?: System.currentTimeMillis(),
+                    errorMessage = null
+                )
+                schedulePostConnectLiveRefresh()
+            }
+
+            VpnConnectionStatus.CONNECTING -> {
+                if (userCancelled) return
+                _state.update {
+                    it.copy(
+                        status = VpnConnectionStatus.CONNECTING,
+                        activeProtocol = VpnProtocol.VLESS_REALITY,
+                        activeServerName = serverName ?: it.activeServerName,
+                        errorMessage = null
+                    )
+                }
+            }
+
+            VpnConnectionStatus.DISCONNECTING -> {
+                _state.update {
+                    it.copy(status = VpnConnectionStatus.DISCONNECTING, isReconnecting = false)
+                }
+            }
+
+            VpnConnectionStatus.DISCONNECTED -> {
+                connectTimeoutJob?.cancel()
+
+                if (isUserOrRevoke || userCancelled || !shouldStayConnected) {
+                    shouldStayConnected = false
+                    isSmartFailoverActive = false
+                    waitingForInternet = false
+                    unregisterPhysicalNetworkMonitor()
+                    _state.value = VpnTunnelState(
+                        status = VpnConnectionStatus.DISCONNECTED,
+                        errorMessage = errorMessage
+                    )
+                    return
+                }
+
+                val dropped = currentStealthAttempt ?: current.activeStealthServer
+                if (dropped != null) {
+                    recordFailedStealth(dropped.id)
+                }
+
+                if (isSmartFailoverActive && stealthFailoverQueue.isNotEmpty()) {
+                    Log.w(TAG, "Stealth candidate failed (${dropped?.name}) — advancing failover")
+                    launchNextStealthCandidate(isBackgroundRecovery = current.isReconnecting)
+                    return
+                }
+
+                scheduleBackgroundRecoveryRetry("Stealth server dropped — switching automatically...")
+            }
+        }
+    }
+
+    // =========================================================================
+    // OpenVPN (VPN Gate) Probe & Failover
+    // =========================================================================
+
+    private suspend fun runOpenVpnProbeAndConnect(
         pool: List<FreeVpnServer>,
         isBackgroundRecovery: Boolean,
-        initialDetail: String
+        initialDetail: String,
     ) {
         if (userCancelled) return
 
@@ -345,7 +682,7 @@ class VpnTunnelController(
 
         val probeResult = SmartServerSelector.rankFastestAndReliable(
             servers = pool,
-            recentlyFailedIds = recentlyFailedServerIds
+            recentlyFailedIds = recentlyFailedOpenVpnIds
         )
 
         if (userCancelled) return
@@ -365,7 +702,7 @@ class VpnTunnelController(
                 FamilyOpenVpnService.stop()
                 _state.value = VpnTunnelState(
                     status = VpnConnectionStatus.DISCONNECTED,
-                    errorMessage = "No reachable free servers found. Try refreshing the list."
+                    errorMessage = "No reachable servers found. Tap Refresh or paste a private vless:// link."
                 )
             }
             return
@@ -373,47 +710,43 @@ class VpnTunnelController(
 
         isSmartFailoverActive = true
         currentAttemptNumber = 0
-        failoverQueue = topCandidates.toMutableList()
-        launchNextFailoverCandidate(isBackgroundRecovery)
+        openVpnFailoverQueue = topCandidates.toMutableList()
+        launchNextOpenVpnCandidate(isBackgroundRecovery)
     }
 
-    private fun launchNextFailoverCandidate(isBackgroundRecovery: Boolean) {
+    private fun launchNextOpenVpnCandidate(isBackgroundRecovery: Boolean) {
         if (userCancelled) return
-        val next = failoverQueue.removeFirstOrNull()
+        val next = openVpnFailoverQueue.removeFirstOrNull()
         if (next == null) {
-            if (isBackgroundRecovery && shouldStayConnected && !userCancelled) {
-                scheduleBackgroundRecoveryRetry("Relays busy — retrying best servers shortly...")
+            if (shouldStayConnected && !userCancelled) {
+                scheduleBackgroundRecoveryRetry("Trying fresh servers automatically...")
             } else {
                 shouldStayConnected = false
                 isSmartFailoverActive = false
-                currentAttemptServer = null
                 unregisterPhysicalNetworkMonitor()
                 FamilyOpenVpnService.stop()
                 _state.value = VpnTunnelState(
                     status = VpnConnectionStatus.DISCONNECTED,
-                    errorMessage = "Top free relays were busy. Tap Connect to probe fresh servers."
+                    errorMessage = "Servers blocked on this network. Use Stealth (VLESS+REALITY) instead."
                 )
             }
             return
         }
 
-        currentAttemptServer = next
         currentAttemptNumber++
-        val pingSuffix = next.effectivePingMs?.let { " ($it ms)" }.orEmpty()
+        currentOpenVpnAttempt = next
+        val pingSuffix = next.effectivePingMs?.let { " (${it} ms)" }.orEmpty()
         val detail = when {
-            isBackgroundRecovery ->
-                "Reconnecting: ${next.flagEmoji} ${next.countryLong}$pingSuffix"
-            currentAttemptNumber == 1 ->
-                "Connecting to fastest: ${next.flagEmoji} ${next.countryLong}$pingSuffix"
-            else ->
-                "Trying backup #$currentAttemptNumber: ${next.flagEmoji} ${next.countryLong}$pingSuffix"
+            isBackgroundRecovery -> "Reconnecting • ${next.flagEmoji} ${next.countryLong}$pingSuffix"
+            currentAttemptNumber == 1 -> "Connecting • ${next.flagEmoji} ${next.countryLong}$pingSuffix"
+            else -> "Trying #${currentAttemptNumber} • ${next.flagEmoji} ${next.countryLong}$pingSuffix"
         }
 
         startOpenVpnAttempt(
             server = next,
             isAuto = true,
             isReconnecting = isBackgroundRecovery,
-            timeoutMillis = SMART_ATTEMPT_TIMEOUT_MILLIS,
+            timeoutMillis = SMART_CONNECT_TIMEOUT_MILLIS,
             detail = detail
         )
     }
@@ -423,8 +756,9 @@ class VpnTunnelController(
         isAuto: Boolean,
         isReconnecting: Boolean,
         timeoutMillis: Long,
-        detail: String
+        detail: String,
     ) {
+        connectTimeoutJob?.cancel()
         _state.value = VpnTunnelState(
             status = VpnConnectionStatus.CONNECTING,
             activeProtocol = VpnProtocol.OPENVPN,
@@ -437,181 +771,183 @@ class VpnTunnelController(
             errorMessage = null
         )
 
-        try {
-            FamilyOpenVpnService.startOrSwitch(
-                context = appContext,
-                serverName = server.displayName,
-                ovpnConfig = server.ovpnConfig
-            )
-            startConnectWatchdog(server, timeoutMillis, isReconnecting)
-        } catch (e: Exception) {
-            connectTimeoutJob?.cancel()
-            recordFailedServer(server.id)
-            if (isSmartFailoverActive && failoverQueue.isNotEmpty() && !userCancelled) {
-                launchNextFailoverCandidate(isReconnecting)
-            } else if (shouldStayConnected && !userCancelled) {
-                scheduleBackgroundRecoveryRetry("Connection error — retrying best server...")
-            } else {
-                shouldStayConnected = false
-                isSmartFailoverActive = false
-                unregisterPhysicalNetworkMonitor()
-                _state.value = VpnTunnelState(
-                    status = VpnConnectionStatus.DISCONNECTED,
-                    errorMessage = e.localizedMessage ?: "Failed to start OpenVPN service."
-                )
-            }
-        }
+        FamilyOpenVpnService.startOrSwitch(
+            context = appContext,
+            serverName = server.displayName,
+            ovpnConfig = server.ovpnConfig
+        )
+        startOpenVpnWatchdog(server, timeoutMillis, isReconnecting)
     }
 
     private fun handleOpenVpnState(
         status: VpnConnectionStatus,
         serverName: String?,
         errorMessage: String?,
-        isUserOrRevoke: Boolean
+        isUserOrRevoke: Boolean,
     ) {
         val current = _state.value
+        if (current.activeProtocol != null &&
+            current.activeProtocol != VpnProtocol.OPENVPN &&
+            status == VpnConnectionStatus.DISCONNECTED
+        ) {
+            return
+        }
+
         when (status) {
             VpnConnectionStatus.CONNECTED -> {
                 connectTimeoutJob?.cancel()
                 backgroundReconnectJob?.cancel()
                 waitingForInternet = false
                 consecutiveBackgroundDrops = 0
-                isSmartFailoverActive = false
-                failoverQueue.clear()
-                currentAttemptServer?.let { recentlyFailedServerIds.remove(it.id) }
-
-                _state.value = current.copy(
+                val activeServer = currentOpenVpnAttempt ?: current.activeFreeServer
+                _state.value = VpnTunnelState(
                     status = VpnConnectionStatus.CONNECTED,
                     activeProtocol = VpnProtocol.OPENVPN,
-                    activeServerName = serverName ?: current.activeServerName,
-                    activeFreeServer = currentAttemptServer ?: current.activeFreeServer,
+                    activeServerName = serverName ?: activeServer?.displayName ?: current.activeServerName,
+                    activeFreeServer = activeServer,
+                    isAutoSelected = current.isAutoSelected,
                     isReconnecting = false,
                     statusDetail = null,
                     connectedSinceMillis = current.connectedSinceMillis ?: System.currentTimeMillis(),
                     errorMessage = null
                 )
-
-                // Once protected through the VPN tunnel, silently refresh the live server list if stale/seed
                 schedulePostConnectLiveRefresh()
             }
 
             VpnConnectionStatus.CONNECTING -> {
-                _state.value = current.copy(
-                    status = VpnConnectionStatus.CONNECTING,
-                    activeProtocol = VpnProtocol.OPENVPN,
-                    activeServerName = serverName ?: current.activeServerName
-                )
+                if (userCancelled) return
+                _state.update {
+                    it.copy(
+                        status = VpnConnectionStatus.CONNECTING,
+                        activeProtocol = VpnProtocol.OPENVPN,
+                        activeServerName = serverName ?: it.activeServerName,
+                        errorMessage = null
+                    )
+                }
             }
 
             VpnConnectionStatus.DISCONNECTING -> {
-                _state.value = current.copy(
-                    status = VpnConnectionStatus.DISCONNECTING,
-                    activeProtocol = VpnProtocol.OPENVPN
-                )
+                _state.update {
+                    it.copy(status = VpnConnectionStatus.DISCONNECTING, isReconnecting = false)
+                }
             }
 
             VpnConnectionStatus.DISCONNECTED -> {
                 connectTimeoutJob?.cancel()
 
-                // Explicit disconnect (from app UI, notification Disconnect button, or system VPN revoke)
-                if (userCancelled || isUserOrRevoke || !shouldStayConnected) {
+                if (isUserOrRevoke || userCancelled || !shouldStayConnected) {
                     shouldStayConnected = false
-                    waitingForInternet = false
                     isSmartFailoverActive = false
-                    failoverQueue.clear()
-                    currentAttemptServer = null
-                    cancelActiveJobs()
+                    waitingForInternet = false
                     unregisterPhysicalNetworkMonitor()
                     _state.value = VpnTunnelState(
                         status = VpnConnectionStatus.DISCONNECTED,
-                        errorMessage = if (userCancelled) null else errorMessage
+                        errorMessage = errorMessage
                     )
                     return
                 }
 
-                val droppedServer = currentAttemptServer
-
-                // Case A: Mid-initial Smart Auto failover -> immediately advance to next candidate
-                if (isSmartFailoverActive &&
-                    current.status == VpnConnectionStatus.CONNECTING &&
-                    failoverQueue.isNotEmpty()
-                ) {
-                    if (droppedServer != null) {
-                        Log.w(TAG, "Smart Auto failover: ${droppedServer.hostName} dropped ($errorMessage)")
-                        recordFailedServer(droppedServer.id)
-                    }
-                    launchNextFailoverCandidate(isBackgroundRecovery = current.isReconnecting)
-                    return
-                }
-
-                // Case B: Unexpected drop in background (either while CONNECTED or after single server failed)
+                val droppedServer = currentOpenVpnAttempt ?: current.activeFreeServer
                 if (droppedServer != null) {
-                    recordFailedServer(droppedServer.id)
+                    recordFailedOpenVpn(droppedServer.id)
                 }
 
-                if (!hasPhysicalInternet()) {
-                    Log.i(TAG, "Tunnel dropped while offline — waiting for internet to return")
-                    waitingForInternet = true
-                    val msg = "Waiting for internet connection..."
-                    FamilyOpenVpnService.updateStatusNotification(msg)
-                    _state.value = VpnTunnelState(
-                        status = VpnConnectionStatus.CONNECTING,
-                        activeProtocol = VpnProtocol.OPENVPN,
-                        isAutoSelected = true,
-                        isReconnecting = true,
-                        statusDetail = msg,
-                        errorMessage = null
-                    )
+                if (isSmartFailoverActive && openVpnFailoverQueue.isNotEmpty()) {
+                    launchNextOpenVpnCandidate(isBackgroundRecovery = current.isReconnecting)
                     return
                 }
 
-                Log.w(TAG, "Unexpected background drop on ${droppedServer?.hostName} — auto-switching to best server")
-                scheduleBackgroundRecoveryRetry("Server dropped — finding fastest backup...")
+                scheduleBackgroundRecoveryRetry("Connection dropped — finding fastest server...")
             }
         }
     }
 
+    private fun startOpenVpnWatchdog(
+        server: FreeVpnServer,
+        timeoutMillis: Long,
+        isBackgroundRecovery: Boolean,
+    ) {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = scope.launch {
+            delay(timeoutMillis)
+            val current = _state.value
+            if (current.activeProtocol == VpnProtocol.OPENVPN &&
+                current.status == VpnConnectionStatus.CONNECTING &&
+                currentOpenVpnAttempt?.id == server.id
+            ) {
+                recordFailedOpenVpn(server.id)
+                if (isSmartFailoverActive && openVpnFailoverQueue.isNotEmpty() && !userCancelled) {
+                    launchNextOpenVpnCandidate(isBackgroundRecovery)
+                } else if (shouldStayConnected && !userCancelled) {
+                    scheduleBackgroundRecoveryRetry("Server slow — switching automatically...")
+                } else {
+                    shouldStayConnected = false
+                    isSmartFailoverActive = false
+                    unregisterPhysicalNetworkMonitor()
+                    FamilyOpenVpnService.stop()
+                    _state.value = VpnTunnelState(
+                        status = VpnConnectionStatus.DISCONNECTED,
+                        errorMessage = "${server.countryLong} (${server.hostName}) timed out. Try Smart Auto."
+                    )
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Background Auto-Recovery & Post-Connect Live Refresh
+    // =========================================================================
+
     private fun scheduleBackgroundRecoveryRetry(reason: String) {
         if (userCancelled || !shouldStayConnected) return
 
-        consecutiveBackgroundDrops++
-        if (consecutiveBackgroundDrops > MAX_BACKGROUND_RECOVERY_CYCLES) {
-            Log.w(TAG, "Reached max background recovery cycles ($MAX_BACKGROUND_RECOVERY_CYCLES)")
-            shouldStayConnected = false
-            isSmartFailoverActive = false
-            unregisterPhysicalNetworkMonitor()
-            FamilyOpenVpnService.stop()
+        if (!hasPhysicalInternet()) {
+            waitingForInternet = true
+            val waitMsg = "Waiting for internet connection..."
+            if (smartPrefersStealth) {
+                FamilyXrayVpnService.updateStatusNotification(waitMsg)
+            } else {
+                FamilyOpenVpnService.updateStatusNotification(waitMsg)
+            }
             _state.value = VpnTunnelState(
-                status = VpnConnectionStatus.DISCONNECTED,
-                errorMessage = "Connection kept dropping. Tap Connect when your network is stable."
+                status = VpnConnectionStatus.CONNECTING,
+                activeProtocol = if (smartPrefersStealth) VpnProtocol.VLESS_REALITY else VpnProtocol.OPENVPN,
+                isAutoSelected = true,
+                isReconnecting = true,
+                statusDetail = waitMsg,
+                errorMessage = null
             )
             return
         }
 
-        val backoffMs = when (consecutiveBackgroundDrops) {
+        consecutiveBackgroundDrops++
+        val delayMs = when (consecutiveBackgroundDrops) {
             1 -> 1_500L
-            2 -> 4_000L
-            3 -> 8_000L
-            4 -> 15_000L
-            else -> 25_000L
+            2 -> 3_000L
+            3 -> 5_000L
+            else -> 10_000L
         }
-
-        triggerBackgroundSmartRecovery(delayMs = backoffMs, reason = reason)
+        triggerBackgroundSmartRecovery(delayMs = delayMs, reason = reason)
     }
 
     private fun triggerBackgroundSmartRecovery(delayMs: Long, reason: String) {
         backgroundReconnectJob?.cancel()
-        smartProbeJob?.cancel()
+        connectTimeoutJob?.cancel()
 
+        val activeProto = if (smartPrefersStealth) VpnProtocol.VLESS_REALITY else VpnProtocol.OPENVPN
         _state.value = VpnTunnelState(
             status = VpnConnectionStatus.CONNECTING,
-            activeProtocol = VpnProtocol.OPENVPN,
+            activeProtocol = activeProto,
             isAutoSelected = true,
             isReconnecting = true,
             statusDetail = reason,
             errorMessage = null
         )
-        FamilyOpenVpnService.updateStatusNotification(reason)
+        if (smartPrefersStealth) {
+            FamilyXrayVpnService.updateStatusNotification(reason)
+        } else {
+            FamilyOpenVpnService.updateStatusNotification(reason)
+        }
 
         backgroundReconnectJob = scope.launch {
             delay(delayMs)
@@ -620,74 +956,116 @@ class VpnTunnelController(
             if (!hasPhysicalInternet()) {
                 waitingForInternet = true
                 val waitMsg = "Waiting for internet connection..."
-                FamilyOpenVpnService.updateStatusNotification(waitMsg)
+                if (smartPrefersStealth) {
+                    FamilyXrayVpnService.updateStatusNotification(waitMsg)
+                } else {
+                    FamilyOpenVpnService.updateStatusNotification(waitMsg)
+                }
                 _state.update { it.copy(statusDetail = waitMsg) }
                 return@launch
             }
 
-            // If we have failed most servers in the pool, clear old failure marks so fresh probes can retry
-            val pool = vpnGateRepository.getAvailableServers()
-            if (pool.isNotEmpty() && recentlyFailedServerIds.size >= (pool.size / 2).coerceAtLeast(10)) {
-                recentlyFailedServerIds.clear()
+            if (smartPrefersStealth) {
+                val stealthPool = vlessRepository.getAllStealthCandidates()
+                if (stealthPool.isNotEmpty() && recentlyFailedStealthIds.size >= (stealthPool.size / 2).coerceAtLeast(10)) {
+                    recentlyFailedStealthIds.clear()
+                }
+                val ok = runStealthProbeAndConnect(
+                    pool = stealthPool,
+                    isBackgroundRecovery = true,
+                    initialDetail = "Finding fastest Stealth server..."
+                )
+                if (!ok && shouldStayConnected && !userCancelled) {
+                    scheduleBackgroundRecoveryRetry("Retrying Stealth servers soon...")
+                }
+            } else {
+                val pool = vpnGateRepository.getAvailableServers()
+                if (pool.isNotEmpty() && recentlyFailedOpenVpnIds.size >= (pool.size / 2).coerceAtLeast(10)) {
+                    recentlyFailedOpenVpnIds.clear()
+                }
+                runOpenVpnProbeAndConnect(
+                    pool = pool,
+                    isBackgroundRecovery = true,
+                    initialDetail = "Finding fastest reliable server..."
+                )
             }
-
-            runSmartProbeAndConnect(
-                pool = pool,
-                isBackgroundRecovery = true,
-                initialDetail = "Finding fastest reliable server..."
-            )
         }
     }
 
     private fun schedulePostConnectLiveRefresh() {
-        val lastUpdated = vpnGateRepository.updatedAtMillis.value
-        if (!vpnGateRepository.isCacheStale(lastUpdated)) return
-
         postConnectRefreshJob?.cancel()
         postConnectRefreshJob = scope.launch {
             delay(2_500L)
             if (_state.value.status != VpnConnectionStatus.CONNECTED) return@launch
-            runCatching {
-                val refreshed = vpnGateRepository.fetchLiveServers()
-                Log.i(TAG, "Post-connect live refresh succeeded: ${refreshed.servers.size} servers cached")
-            }.onFailure {
-                Log.d(TAG, "Post-connect live refresh skipped/failed: ${it.message}")
+
+            if (vlessRepository.isCacheStale(vlessRepository.updatedAtMillis.value)) {
+                runCatching {
+                    val refreshed = vlessRepository.fetchLiveFreeServers()
+                    Log.i(TAG, "Post-connect Stealth refresh succeeded: ${refreshed.size} REALITY servers cached")
+                }
+            }
+            if (vpnGateRepository.isCacheStale(vpnGateRepository.updatedAtMillis.value)) {
+                runCatching {
+                    val refreshed = vpnGateRepository.fetchLiveServers()
+                    Log.i(TAG, "Post-connect VPN Gate refresh succeeded: ${refreshed.servers.size} servers cached")
+                }
             }
         }
     }
 
-    private fun startConnectWatchdog(
-        server: FreeVpnServer,
-        timeoutMillis: Long,
-        isBackgroundRecovery: Boolean
-    ) {
-        connectTimeoutJob?.cancel()
-        connectTimeoutJob = scope.launch {
-            delay(timeoutMillis)
-            val current = _state.value
-            if (current.activeProtocol == VpnProtocol.OPENVPN &&
-                current.status == VpnConnectionStatus.CONNECTING &&
-                currentAttemptServer?.id == server.id
-            ) {
-                recordFailedServer(server.id)
-                if (isSmartFailoverActive && failoverQueue.isNotEmpty() && !userCancelled) {
-                    Log.w(TAG, "Timeout on ${server.hostName} after ${timeoutMillis}ms — advancing failover")
-                    launchNextFailoverCandidate(isBackgroundRecovery)
-                } else if (shouldStayConnected && !userCancelled) {
-                    Log.w(TAG, "Timeout on ${server.hostName} — triggering Smart Auto recovery")
-                    scheduleBackgroundRecoveryRetry("Server slow — switching to fastest relay...")
-                } else {
-                    shouldStayConnected = false
-                    isSmartFailoverActive = false
-                    unregisterPhysicalNetworkMonitor()
-                    FamilyOpenVpnService.stop()
-                    _state.value = VpnTunnelState(
-                        status = VpnConnectionStatus.DISCONNECTED,
-                        errorMessage = "${server.countryLong} (${server.hostName}) timed out. Try another server."
-                    )
-                }
+    private suspend fun stopWireGuardIfNeeded() {
+        val currentWgState = withContext(Dispatchers.IO) {
+            runCatching { wireGuardBackend.getState(wireGuardTunnel) }
+                .getOrDefault(Tunnel.State.DOWN)
+        }
+        if (currentWgState == Tunnel.State.UP) {
+            withContext(Dispatchers.IO) {
+                wireGuardBackend.setState(wireGuardTunnel, Tunnel.State.DOWN, null)
             }
         }
+    }
+
+    private suspend fun stopOpenVpnIfRunning() {
+        if (_state.value.activeProtocol == VpnProtocol.OPENVPN &&
+            _state.value.status != VpnConnectionStatus.DISCONNECTED
+        ) {
+            FamilyOpenVpnService.stop()
+            delay(250L)
+        }
+    }
+
+    private suspend fun stopXrayIfRunning() {
+        if (_state.value.activeProtocol == VpnProtocol.VLESS_REALITY &&
+            _state.value.status != VpnConnectionStatus.DISCONNECTED
+        ) {
+            FamilyXrayVpnService.stop()
+            delay(250L)
+        }
+    }
+
+    private fun recordFailedStealth(serverId: String) {
+        recentlyFailedStealthIds.add(serverId)
+        if (recentlyFailedStealthIds.size > 40) {
+            recentlyFailedStealthIds.firstOrNull()?.let { recentlyFailedStealthIds.remove(it) }
+        }
+    }
+
+    private fun recordFailedOpenVpn(serverId: String) {
+        recentlyFailedOpenVpnIds.add(serverId)
+        if (recentlyFailedOpenVpnIds.size > 30) {
+            recentlyFailedOpenVpnIds.firstOrNull()?.let { recentlyFailedOpenVpnIds.remove(it) }
+        }
+    }
+
+    private fun cancelActiveJobs() {
+        smartProbeJob?.cancel()
+        smartProbeJob = null
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
+        backgroundReconnectJob?.cancel()
+        backgroundReconnectJob = null
+        postConnectRefreshJob?.cancel()
+        postConnectRefreshJob = null
     }
 
     private fun hasPhysicalInternet(): Boolean {
@@ -725,40 +1103,11 @@ class VpnTunnelController(
         networkCallbackRegistered = false
     }
 
-    private fun recordFailedServer(serverId: String) {
-        recentlyFailedServerIds.add(serverId)
-        if (recentlyFailedServerIds.size > 30) {
-            val oldest = recentlyFailedServerIds.firstOrNull()
-            if (oldest != null) recentlyFailedServerIds.remove(oldest)
-        }
-    }
-
-    private fun cancelActiveJobs() {
-        smartProbeJob?.cancel()
-        smartProbeJob = null
-        connectTimeoutJob?.cancel()
-        connectTimeoutJob = null
-        backgroundReconnectJob?.cancel()
-        backgroundReconnectJob = null
-        postConnectRefreshJob?.cancel()
-        postConnectRefreshJob = null
-    }
-
-    private suspend fun stopWireGuardIfNeeded() {
-        withContext(Dispatchers.IO) {
-            val wgState = runCatching { wireGuardBackend.getState(wireGuardTunnel) }
-                .getOrDefault(Tunnel.State.DOWN)
-            if (wgState != Tunnel.State.DOWN) {
-                wireGuardBackend.setState(wireGuardTunnel, Tunnel.State.DOWN, null)
-            }
-        }
-    }
-
     companion object {
         private const val TAG = "VpnTunnelController"
         private const val MAX_SMART_FAILOVER_ATTEMPTS = 4
-        private const val MAX_BACKGROUND_RECOVERY_CYCLES = 6
-        private const val SMART_ATTEMPT_TIMEOUT_MILLIS = 12_000L
-        private const val MANUAL_CONNECT_TIMEOUT_MILLIS = 18_000L
+        private const val STEALTH_CONNECT_TIMEOUT_MILLIS = 14_000L
+        private const val SMART_CONNECT_TIMEOUT_MILLIS = 15_000L
+        private const val MANUAL_CONNECT_TIMEOUT_MILLIS = 22_000L
     }
 }

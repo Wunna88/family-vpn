@@ -18,14 +18,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,24 +75,32 @@ enum class FreeServerSort(val label: String) {
 @Composable
 fun ServerBrowserSheet(
     initialTab: Int,
+    stealthCustomServers: List<VlessServer>,
+    stealthFreeServers: List<VlessServer>,
+    isLoadingStealthServers: Boolean,
+    stealthUpdatedLabel: String?,
     freeServers: List<FreeVpnServer>,
     isLoadingFreeServers: Boolean,
     freeServersError: String?,
     lastUpdatedLabel: String?,
     wireGuardProfiles: List<VpnProfile>,
     selectedSource: SelectedServerSource,
+    selectedStealthServerId: String?,
     selectedFreeServerId: String?,
     selectedWireGuardName: String?,
     onSelectSmartAuto: () -> Unit,
+    onSelectStealthServer: (VlessServer) -> Unit,
+    onDeleteCustomStealth: (VlessServer) -> Unit,
+    onOpenPasteStealth: () -> Unit,
     onSelectFreeServer: (FreeVpnServer) -> Unit,
     onSelectWireGuardProfile: (VpnProfile) -> Unit,
-    onRefreshFreeServers: () -> Unit,
+    onRefreshServers: () -> Unit,
     onImportWireGuard: () -> Unit,
     onPasteWireGuard: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCountryCode by rememberSaveable { mutableStateOf<String?>(null) }
     var sortModeName by rememberSaveable { mutableStateOf(FreeServerSort.BEST.name) }
@@ -102,15 +113,13 @@ fun ServerBrowserSheet(
             .groupBy { it.countryShort to it.countryLong }
             .entries
             .sortedByDescending { it.value.size }
-            .map { (pair, list) ->
-                Triple(pair.first, pair.second, list.size)
-            }
+            .map { (pair, list) -> Triple(pair.first, pair.second, list.size) }
     }
 
     val filteredFreeServers = remember(freeServers, searchQuery, selectedCountryCode, sortMode) {
         val query = searchQuery.trim().lowercase()
         val filtered = freeServers.filter { server ->
-            val matchesCountry = selectedCountryCode == null || server.countryShort == selectedCountryCode
+            val matchesCountry = (selectedCountryCode == null) || (server.countryShort == selectedCountryCode)
             val matchesQuery = query.isEmpty() ||
                 server.countryLong.lowercase().contains(query) ||
                 server.countryShort.lowercase().contains(query) ||
@@ -134,6 +143,9 @@ fun ServerBrowserSheet(
             )
         }
     }
+
+    val isRefreshingCurrent = isLoadingStealthServers || isLoadingFreeServers
+    val totalStealthCount = stealthCustomServers.size + stealthFreeServers.size
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -159,24 +171,30 @@ fun ServerBrowserSheet(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (lastUpdatedLabel != null && selectedTab == 0) {
-                        Text(
-                            text = "VPN Gate relays • Updated $lastUpdatedLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val subtitle = when (selectedTab) {
+                        0 -> stealthUpdatedLabel?.let { "VLESS + REALITY • Updated $it" }
+                            ?: "Myanmar DPI-bypass stealth relays"
+                        1 -> lastUpdatedLabel?.let { "OpenVPN relays • Updated $it" }
+                            ?: "VPN Gate backup servers"
+                        else -> "Private WireGuard configurations"
                     }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                if (selectedTab == 0) {
+
+                if (selectedTab != 2) {
                     FilledTonalIconButton(
-                        onClick = onRefreshFreeServers,
-                        enabled = !isLoadingFreeServers,
+                        onClick = onRefreshServers,
+                        enabled = !isRefreshingCurrent,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     ) {
-                        if (isLoadingFreeServers) {
+                        if (isRefreshingCurrent) {
                             LoadingIndicator(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
@@ -184,7 +202,7 @@ fun ServerBrowserSheet(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh free servers",
+                                contentDescription = "Refresh servers",
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -194,7 +212,7 @@ fun ServerBrowserSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Flat Google Native Pill Segmented Switcher
+            // Flat Google Native Pill Segmented Switcher (Stealth / OpenVPN / WireGuard)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -211,24 +229,43 @@ fun ServerBrowserSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     SegmentedTabButton(
-                        title = "Free (${freeServers.size})",
-                        icon = Icons.Default.Public,
+                        title = "Stealth ($totalStealthCount)",
+                        icon = Icons.Default.Shield,
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.15f)
                     )
                     SegmentedTabButton(
-                        title = "WireGuard (${wireGuardProfiles.size})",
-                        icon = Icons.Default.VpnKey,
+                        title = "OpenVPN (${freeServers.size})",
+                        icon = Icons.Default.Public,
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.05f)
+                    )
+                    SegmentedTabButton(
+                        title = "WG (${wireGuardProfiles.size})",
+                        icon = Icons.Default.VpnKey,
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        modifier = Modifier.weight(0.80f)
                     )
                 }
             }
 
-            if (selectedTab == 0) {
-                FreeServersTabContent(
+            when (selectedTab) {
+                0 -> StealthTabContent(
+                    customServers = stealthCustomServers,
+                    freeServers = stealthFreeServers,
+                    isLoading = isLoadingStealthServers,
+                    isSmartAutoSelected = selectedSource == SelectedServerSource.SMART_AUTO,
+                    selectedStealthServerId = if (selectedSource == SelectedServerSource.STEALTH_SERVER) selectedStealthServerId else null,
+                    onSelectSmartAuto = onSelectSmartAuto,
+                    onSelectServer = onSelectStealthServer,
+                    onDeleteCustomServer = onDeleteCustomStealth,
+                    onOpenPasteStealth = onOpenPasteStealth,
+                )
+
+                1 -> FreeServersTabContent(
                     freeServers = freeServers,
                     filteredServers = filteredFreeServers,
                     countryCounts = countryCounts,
@@ -244,10 +281,10 @@ fun ServerBrowserSheet(
                     onSelectSortMode = { sortModeName = it.name },
                     onSelectSmartAuto = onSelectSmartAuto,
                     onSelectServer = onSelectFreeServer,
-                    onRetry = onRefreshFreeServers
+                    onRetry = onRefreshServers
                 )
-            } else {
-                WireGuardTabContent(
+
+                else -> WireGuardTabContent(
                     profiles = wireGuardProfiles,
                     selectedProfileName = if (selectedSource == SelectedServerSource.WIREGUARD) selectedWireGuardName else null,
                     onSelectProfile = onSelectWireGuardProfile,
@@ -265,7 +302,7 @@ private fun SegmentedTabButton(
     icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         onClick = onClick,
@@ -281,22 +318,309 @@ private fun SegmentedTabButton(
         shadowElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun StealthTabContent(
+    customServers: List<VlessServer>,
+    freeServers: List<VlessServer>,
+    isLoading: Boolean,
+    isSmartAutoSelected: Boolean,
+    selectedStealthServerId: String?,
+    onSelectSmartAuto: () -> Unit,
+    onSelectServer: (VlessServer) -> Unit,
+    onDeleteCustomServer: (VlessServer) -> Unit,
+    onOpenPasteStealth: () -> Unit,
+) {
+    var stealthSearch by rememberSaveable { mutableStateOf("") }
+
+    val filteredFree = remember(freeServers, stealthSearch) {
+        val q = stealthSearch.trim().lowercase()
+        if (q.isEmpty()) {
+            freeServers
+        } else {
+            freeServers.filter {
+                it.name.lowercase().contains(q) ||
+                    it.countryHint.lowercase().contains(q) ||
+                    it.host.lowercase().contains(q) ||
+                    it.sni.lowercase().contains(q)
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // 1-Tap Private vless:// / Subscription Button
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilledTonalButton(
+                onClick = onOpenPasteStealth,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AddLink,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Paste Private vless:// or Subscription Link",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = stealthSearch,
+            onValueChange = { stealthSearch = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+            placeholder = {
+                Text(
+                    text = "Search country, host, or SNI",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            trailingIcon = {
+                if (stealthSearch.isNotEmpty()) {
+                    IconButton(onClick = { stealthSearch = "" }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search"
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = CircleShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = Color.Transparent
+            )
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+        if (isLoading && freeServers.isEmpty() && customServers.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    LoadingIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Loading VLESS + REALITY servers...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item(key = "stealth_smart_auto") {
+                    SmartAutoBanner(
+                        isSelected = isSmartAutoSelected,
+                        serverCount = customServers.size + freeServers.size,
+                        subtitleOverride = "Tests REALITY servers live & picks fastest for Myanmar",
+                        onClick = onSelectSmartAuto
+                    )
+                }
+
+                if (customServers.isNotEmpty()) {
+                    item(key = "custom_header") {
+                        Text(
+                            text = "Private Links (${customServers.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp)
+                        )
+                    }
+                    items(customServers, key = { "custom_${it.id}" }) { server ->
+                        StealthServerRow(
+                            server = server,
+                            isSelected = server.id == selectedStealthServerId,
+                            onDelete = { onDeleteCustomServer(server) },
+                            onClick = { onSelectServer(server) }
+                        )
+                    }
+                }
+
+                if (filteredFree.isNotEmpty()) {
+                    item(key = "free_stealth_header") {
+                        Text(
+                            text = "Free REALITY Relays (${filteredFree.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp)
+                        )
+                    }
+                    items(filteredFree, key = { "free_${it.id}" }) { server ->
+                        StealthServerRow(
+                            server = server,
+                            isSelected = server.id == selectedStealthServerId,
+                            onDelete = null,
+                            onClick = { onSelectServer(server) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StealthServerRow(
+    server: VlessServer,
+    isSelected: Boolean,
+    onDelete: (() -> Unit)?,
+    onClick: () -> Unit,
+) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = CircleShape,
+                color = if (server.isCustom) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = server.flagEmoji,
+                        fontSize = 20.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = server.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    ProtocolBadge(server.securityBadge)
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${server.host}:${server.port} • ${server.sni}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (server.measuredDelayMs != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    SignalBars(pingMs = server.measuredDelayMs)
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = server.formattedPing,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pingQualityColor(server.measuredDelayMs)
+                    )
+                }
+            }
+
+            if (onDelete != null) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Remove link",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (isSelected) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -319,10 +643,9 @@ private fun FreeServersTabContent(
     onSelectSortMode: (FreeServerSort) -> Unit,
     onSelectSmartAuto: () -> Unit,
     onSelectServer: (FreeVpnServer) -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Google Native Pill Search Bar
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
@@ -425,7 +748,7 @@ private fun FreeServersTabContent(
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "Fetching free servers...",
+                            text = "Fetching OpenVPN servers...",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -441,7 +764,7 @@ private fun FreeServersTabContent(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Couldn't load free servers",
+                        text = "Couldn't load OpenVPN servers",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -470,6 +793,7 @@ private fun FreeServersTabContent(
                         SmartAutoBanner(
                             isSelected = isSmartAutoSelected,
                             serverCount = freeServers.size,
+                            subtitleOverride = null,
                             onClick = onSelectSmartAuto
                         )
                     }
@@ -508,7 +832,8 @@ private fun FreeServersTabContent(
 private fun SmartAutoBanner(
     isSelected: Boolean,
     serverCount: Int,
-    onClick: () -> Unit
+    subtitleOverride: String?,
+    onClick: () -> Unit,
 ) {
     val containerColor = if (isSelected) {
         MaterialTheme.colorScheme.primaryContainer
@@ -569,7 +894,7 @@ private fun SmartAutoBanner(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (serverCount > 0) {
+                    text = subtitleOverride ?: if (serverCount > 0) {
                         "Tests $serverCount servers & auto-switches if dropped"
                     } else {
                         "Finds the fastest reachable server automatically"
@@ -601,7 +926,7 @@ private fun SmartAutoBanner(
 private fun FreeServerRow(
     server: FreeVpnServer,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
     val containerColor = if (isSelected) {
         MaterialTheme.colorScheme.secondaryContainer
@@ -693,7 +1018,7 @@ private fun WireGuardTabContent(
     selectedProfileName: String?,
     onSelectProfile: (VpnProfile) -> Unit,
     onImportWireGuard: () -> Unit,
-    onPasteWireGuard: () -> Unit
+    onPasteWireGuard: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -754,7 +1079,7 @@ private fun WireGuardTabContent(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Import a .conf file or paste your private WireGuard config for maximum family privacy, or switch to the Free tab to connect right away.",
+                        text = "Import a .conf file or paste your private WireGuard config, or switch to the Stealth tab for Myanmar DPI-bypass VLESS + REALITY servers.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

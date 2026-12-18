@@ -3,6 +3,8 @@ package com.family.vpn
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Matrix
@@ -57,6 +59,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -150,28 +153,44 @@ fun FamilyVpnScreen() {
     val app = context.applicationContext as FamilyVpnApp
     val configManager = remember { VpnConfigManager(context) }
     val vpnGateRepo = remember { app.vpnGateRepository }
+    val vlessRepo = remember { app.vlessRepository }
     val vpnController = remember { app.vpnController }
     val scope = rememberCoroutineScope()
 
     val tunnelState by vpnController.state.collectAsState()
     val freeServers by vpnGateRepo.servers.collectAsState()
     val freeServersUpdatedAt by vpnGateRepo.updatedAtMillis.collectAsState()
+    val stealthFreeServers by vlessRepo.freeServers.collectAsState()
+    val stealthCustomServers by vlessRepo.customServers.collectAsState()
+    val stealthUpdatedAt by vlessRepo.updatedAtMillis.collectAsState()
+
+    val allStealthServers = remember(stealthCustomServers, stealthFreeServers) {
+        stealthCustomServers + stealthFreeServers
+    }
 
     var wireGuardProfiles by remember { mutableStateOf(configManager.getProfiles()) }
     var selectedWireGuardName by remember { mutableStateOf(configManager.getSelectedProfileName()) }
     var selectedSource by remember { mutableStateOf(configManager.getSelectedSource()) }
+    var selectedStealthServerId by remember { mutableStateOf(configManager.getSelectedStealthServerId()) }
     var selectedFreeServerId by remember { mutableStateOf(configManager.getSelectedFreeServerId()) }
 
     var isLoadingFreeServers by remember { mutableStateOf(false) }
+    var isLoadingStealthServers by remember { mutableStateOf(false) }
     var freeServersError by remember { mutableStateOf<String?>(null) }
 
     var showServerBrowser by rememberSaveable { mutableStateOf(false) }
     var serverBrowserInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showStartGuide by rememberSaveable { mutableStateOf(configManager.shouldShowStartGuide()) }
     var localStatusMessage by remember { mutableStateOf<String?>(null) }
-    var showPasteDialog by rememberSaveable { mutableStateOf(false) }
+    var showPasteWireGuardDialog by rememberSaveable { mutableStateOf(false) }
+    var showPasteStealthDialog by rememberSaveable { mutableStateOf(false) }
     var pendingConnectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var askedNotificationPermission by remember { mutableStateOf(false) }
+
+    val selectedStealthServer = remember(allStealthServers, selectedStealthServerId) {
+        allStealthServers.firstOrNull { it.id == selectedStealthServerId }
+            ?: allStealthServers.firstOrNull()
+    }
 
     val selectedFreeServer = remember(freeServers, selectedFreeServerId) {
         freeServers.firstOrNull { it.id == selectedFreeServerId } ?: freeServers.firstOrNull()
@@ -182,60 +201,89 @@ fun FamilyVpnScreen() {
             ?: wireGuardProfiles.firstOrNull()
     }
 
-    fun refreshFreeServers(showFeedback: Boolean = false) {
-        if (isLoadingFreeServers) return
+    fun refreshAllServers(showFeedback: Boolean = false) {
+        if (isLoadingStealthServers && isLoadingFreeServers) return
         scope.launch {
+            isLoadingStealthServers = true
             isLoadingFreeServers = true
             freeServersError = null
-            try {
-                val result = vpnGateRepo.fetchLiveServers()
-                if (selectedFreeServerId == null || result.servers.none { it.id == selectedFreeServerId }) {
-                    result.servers.firstOrNull()?.let { first ->
-                        selectedFreeServerId = first.id
+            var stealthCount = 0
+            var ovpnCount = 0
+
+            val stealthJob = launch {
+                try {
+                    val fresh = vlessRepo.fetchLiveFreeServers()
+                    stealthCount = fresh.size
+                } catch (_: Exception) {
+                    // Offline seed/cache remains usable
+                } finally {
+                    isLoadingStealthServers = false
+                }
+            }
+
+            val ovpnJob = launch {
+                try {
+                    val result = vpnGateRepo.fetchLiveServers()
+                    ovpnCount = result.servers.size
+                    if (selectedFreeServerId == null || result.servers.none { it.id == selectedFreeServerId }) {
+                        result.servers.firstOrNull()?.let { first ->
+                            selectedFreeServerId = first.id
+                        }
                     }
+                } catch (e: Exception) {
+                    freeServersError = e.localizedMessage ?: "Could not reach VPN Gate right now."
+                } finally {
+                    isLoadingFreeServers = false
                 }
-                if (showFeedback) {
-                    localStatusMessage = "Updated ${result.servers.size} free servers."
-                }
-            } catch (e: Exception) {
-                freeServersError = e.localizedMessage ?: "Could not reach VPN Gate right now."
-                if (showFeedback) {
-                    localStatusMessage = if (freeServers.isNotEmpty()) {
+            }
+
+            stealthJob.join()
+            ovpnJob.join()
+
+            if (showFeedback) {
+                localStatusMessage = when {
+                    stealthCount > 0 && ovpnCount > 0 ->
+                        "Updated $stealthCount Stealth + $ovpnCount OpenVPN servers."
+                    stealthCount > 0 ->
+                        "Updated $stealthCount Stealth (REALITY) servers."
+                    ovpnCount > 0 ->
+                        "Updated $ovpnCount OpenVPN servers."
+                    allStealthServers.isNotEmpty() || freeServers.isNotEmpty() ->
                         "Using saved servers. Live list updates once connected."
-                    } else {
-                        freeServersError
-                    }
+                    else ->
+                        freeServersError ?: "Check your internet connection and try again."
                 }
-            } finally {
-                isLoadingFreeServers = false
             }
         }
     }
 
     LaunchedEffect(Unit) {
         vpnController.syncInitialState()
-        val loaded = withContext(Dispatchers.IO) { vpnGateRepo.loadCachedOrSeedServers() }
-        if (loaded != null) {
-            if (selectedFreeServerId == null || loaded.servers.none { it.id == selectedFreeServerId }) {
-                selectedFreeServerId = loaded.servers.firstOrNull()?.id
+        val loadedStealth = withContext(Dispatchers.IO) { vlessRepo.loadInitialServers() }
+        val loadedOvpn = withContext(Dispatchers.IO) { vpnGateRepo.loadCachedOrSeedServers() }
+        if (loadedOvpn != null) {
+            if (selectedFreeServerId == null || loadedOvpn.servers.none { it.id == selectedFreeServerId }) {
+                selectedFreeServerId = loadedOvpn.servers.firstOrNull()?.id
             }
-            if (vpnGateRepo.isCacheStale(loaded.updatedAtMillis)) {
-                refreshFreeServers(showFeedback = false)
-            }
-        } else {
-            refreshFreeServers(showFeedback = false)
+        }
+        val shouldRefresh = loadedStealth.isEmpty() ||
+            vlessRepo.isCacheStale(vlessRepo.updatedAtMillis.value) ||
+            loadedOvpn == null ||
+            vpnGateRepo.isCacheStale(loadedOvpn.updatedAtMillis)
+        if (shouldRefresh) {
+            refreshAllServers(showFeedback = false)
         }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
+        contract = ActivityResultContracts.RequestPermission(),
     ) {
         pendingConnectAction?.invoke()
         pendingConnectAction = null
     }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
+        contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             pendingConnectAction?.invoke()
@@ -284,13 +332,29 @@ fun FamilyVpnScreen() {
 
     fun startSmartAutoConnect() {
         executeWithVpnPermission {
-            vpnController.connectSmartAuto(freeServers.takeIf { it.isNotEmpty() })
+            vpnController.connectSmartAuto(
+                stealthServers = allStealthServers.takeIf { it.isNotEmpty() },
+                openVpnServers = freeServers.takeIf { it.isNotEmpty() }
+            )
         }
     }
 
     fun connectSelectedServer() {
         when (selectedSource) {
             SelectedServerSource.SMART_AUTO -> startSmartAutoConnect()
+
+            SelectedServerSource.STEALTH_SERVER -> {
+                val target = selectedStealthServer
+                if (target == null) {
+                    startSmartAutoConnect()
+                    return
+                }
+                configManager.setSelectedStealthServerId(target.id)
+                selectedStealthServerId = target.id
+                executeWithVpnPermission {
+                    vpnController.connectStealthServer(target)
+                }
+            }
 
             SelectedServerSource.FREE_SERVER -> {
                 val target = selectedFreeServer
@@ -318,14 +382,14 @@ fun FamilyVpnScreen() {
         }
     }
 
-    fun tryNextFreeServer() {
+    fun tryNextFastestServer() {
         selectedSource = SelectedServerSource.SMART_AUTO
         configManager.setSmartAutoSelected()
         startSmartAutoConnect()
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
@@ -363,6 +427,14 @@ fun FamilyVpnScreen() {
         }
     }
 
+    val stealthUpdatedLabel = stealthUpdatedAt?.let { timestamp ->
+        DateUtils.getRelativeTimeSpanString(
+            timestamp,
+            System.currentTimeMillis(),
+            DateUtils.MINUTE_IN_MILLIS
+        ).toString()
+    } ?: if (stealthFreeServers.isNotEmpty()) "built-in seed list" else null
+
     val lastUpdatedLabel = freeServersUpdatedAt?.let { timestamp ->
         DateUtils.getRelativeTimeSpanString(
             timestamp,
@@ -377,10 +449,12 @@ fun FamilyVpnScreen() {
         FamilyVpnScreenContent(
             tunnelState = tunnelState,
             selectedSource = selectedSource,
+            selectedStealthServer = selectedStealthServer,
             selectedFreeServer = selectedFreeServer,
             selectedWireGuardProfile = selectedWireGuardProfile,
+            stealthServerCount = allStealthServers.size,
             freeServerCount = freeServers.size,
-            isLoadingFreeServers = isLoadingFreeServers,
+            isLoadingServers = isLoadingStealthServers || isLoadingFreeServers,
             localStatusMessage = localStatusMessage,
             onTogglePower = {
                 when (tunnelState.status) {
@@ -394,9 +468,9 @@ fun FamilyVpnScreen() {
                 serverBrowserInitialTab = tab
                 showServerBrowser = true
             },
-            onRefreshFreeServers = { refreshFreeServers(showFeedback = true) },
+            onRefreshServers = { refreshAllServers(showFeedback = true) },
             onOpenGuide = { showStartGuide = true },
-            onTryNextFreeServer = { tryNextFreeServer() },
+            onTryNextFastest = { tryNextFastestServer() },
             onTargetBoundsChanged = { target, rect ->
                 walkthroughTargets[target] = rect
             }
@@ -417,12 +491,17 @@ fun FamilyVpnScreen() {
     if (showServerBrowser) {
         ServerBrowserSheet(
             initialTab = serverBrowserInitialTab,
+            stealthCustomServers = stealthCustomServers,
+            stealthFreeServers = stealthFreeServers,
+            isLoadingStealthServers = isLoadingStealthServers,
+            stealthUpdatedLabel = stealthUpdatedLabel,
             freeServers = freeServers,
             isLoadingFreeServers = isLoadingFreeServers,
             freeServersError = freeServersError,
             lastUpdatedLabel = lastUpdatedLabel,
             wireGuardProfiles = wireGuardProfiles,
             selectedSource = selectedSource,
+            selectedStealthServerId = selectedStealthServer?.id,
             selectedFreeServerId = selectedFreeServer?.id,
             selectedWireGuardName = selectedWireGuardProfile?.name,
             onSelectSmartAuto = {
@@ -433,6 +512,31 @@ fun FamilyVpnScreen() {
                 if (tunnelState.isConnected || tunnelState.status == VpnConnectionStatus.CONNECTING) {
                     startSmartAutoConnect()
                 }
+            },
+            onSelectStealthServer = { server ->
+                selectedSource = SelectedServerSource.STEALTH_SERVER
+                selectedStealthServerId = server.id
+                configManager.setSelectedStealthServerId(server.id)
+                showServerBrowser = false
+                if (tunnelState.isConnected || tunnelState.status == VpnConnectionStatus.CONNECTING) {
+                    executeWithVpnPermission {
+                        vpnController.connectStealthServer(server)
+                    }
+                } else {
+                    localStatusMessage = null
+                }
+            },
+            onDeleteCustomStealth = { server ->
+                vlessRepo.removeCustomServer(server.id)
+                if (selectedStealthServerId == server.id) {
+                    selectedStealthServerId = null
+                    selectedSource = SelectedServerSource.SMART_AUTO
+                    configManager.setSmartAutoSelected()
+                }
+            },
+            onOpenPasteStealth = {
+                showServerBrowser = false
+                showPasteStealthDialog = true
             },
             onSelectFreeServer = { server ->
                 selectedSource = SelectedServerSource.FREE_SERVER
@@ -460,20 +564,122 @@ fun FamilyVpnScreen() {
                     localStatusMessage = null
                 }
             },
-            onRefreshFreeServers = { refreshFreeServers(showFeedback = false) },
+            onRefreshServers = { refreshAllServers(showFeedback = false) },
             onImportWireGuard = { launchWireGuardFilePicker() },
             onPasteWireGuard = {
                 showServerBrowser = false
-                showPasteDialog = true
+                showPasteWireGuardDialog = true
             },
             onDismiss = { showServerBrowser = false }
         )
     }
 
-    if (showPasteDialog) {
+    if (showPasteStealthDialog) {
+        var text by remember { mutableStateOf("") }
+        var isImporting by remember { mutableStateOf(false) }
+        var importError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isImporting) showPasteStealthDialog = false },
+            shape = MaterialTheme.shapes.large,
+            title = {
+                Text(
+                    text = "Add Stealth Link",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Paste a private vless:// (REALITY/TLS), trojan://, or https:// subscription link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val clipManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clipText = clipManager?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (clipText.isNotBlank()) {
+                                text = clipText
+                                importError = null
+                            } else {
+                                importError = "Clipboard is empty."
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPaste,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Paste from Clipboard")
+                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = {
+                            text = it
+                            importError = null
+                        },
+                        placeholder = { Text("vless://... or https://...") },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (importError != null) {
+                        Text(
+                            text = importError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = CircleShape,
+                    enabled = !isImporting && text.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            isImporting = true
+                            importError = null
+                            try {
+                                val added = vlessRepo.importCustomInput(text)
+                                val first = added.first()
+                                selectedStealthServerId = first.id
+                                selectedSource = SelectedServerSource.STEALTH_SERVER
+                                configManager.setSelectedStealthServerId(first.id)
+                                localStatusMessage = "Added ${added.size} Stealth link(s). Tap Connect!"
+                                showPasteStealthDialog = false
+                            } catch (e: Exception) {
+                                importError = e.localizedMessage ?: "Invalid Stealth link."
+                            } finally {
+                                isImporting = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isImporting) "Saving..." else "Save & Select")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isImporting,
+                    onClick = { showPasteStealthDialog = false }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showPasteWireGuardDialog) {
         var text by remember { mutableStateOf(configManager.getSelectedConfigText().orEmpty()) }
         AlertDialog(
-            onDismissRequest = { showPasteDialog = false },
+            onDismissRequest = { showPasteWireGuardDialog = false },
             shape = MaterialTheme.shapes.large,
             title = {
                 Text(
@@ -506,7 +712,7 @@ fun FamilyVpnScreen() {
                                 selectedWireGuardName = configManager.getSelectedProfileName()
                                 selectedSource = SelectedServerSource.WIREGUARD
                                 localStatusMessage = "WireGuard config saved."
-                                showPasteDialog = false
+                                showPasteWireGuardDialog = false
                             } catch (e: Exception) {
                                 localStatusMessage = "Invalid config: ${e.localizedMessage}"
                             }
@@ -517,7 +723,7 @@ fun FamilyVpnScreen() {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPasteDialog = false }) {
+                TextButton(onClick = { showPasteWireGuardDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -528,14 +734,14 @@ fun FamilyVpnScreen() {
 private class MorphPolygonShape(
     private val morph: Morph,
     private val progress: Float,
-    private val rotationDegrees: Float = 0f
+    private val rotationDegrees: Float = 0f,
 ) : Shape {
     private val matrix = Matrix()
 
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
-        density: Density
+        density: Density,
     ): Outline {
         val path = morph.toPath(progress.coerceIn(0f, 1f))
         matrix.reset()
@@ -553,17 +759,19 @@ private class MorphPolygonShape(
 fun FamilyVpnScreenContent(
     tunnelState: VpnTunnelState,
     selectedSource: SelectedServerSource,
+    selectedStealthServer: VlessServer?,
     selectedFreeServer: FreeVpnServer?,
     selectedWireGuardProfile: VpnProfile?,
+    stealthServerCount: Int,
     freeServerCount: Int,
-    isLoadingFreeServers: Boolean,
+    isLoadingServers: Boolean,
     localStatusMessage: String?,
     onTogglePower: () -> Unit,
     onOpenServerBrowser: (Int) -> Unit,
-    onRefreshFreeServers: () -> Unit,
+    onRefreshServers: () -> Unit,
     onOpenGuide: () -> Unit,
-    onTryNextFreeServer: () -> Unit,
-    onTargetBoundsChanged: (WalkthroughTarget, Rect) -> Unit = { _, _ -> }
+    onTryNextFastest: () -> Unit,
+    onTargetBoundsChanged: (WalkthroughTarget, Rect) -> Unit = { _, _ -> },
 ) {
     val statusColors = LocalVpnStatusColors.current
     val haptics = LocalHapticFeedback.current
@@ -613,7 +821,7 @@ fun FamilyVpnScreenContent(
     val displayedMessage = tunnelState.errorMessage ?: localStatusMessage
     val showTryNextAction = tunnelState.errorMessage != null &&
         selectedSource != SelectedServerSource.WIREGUARD &&
-        freeServerCount > 0 &&
+        (stealthServerCount > 0 || freeServerCount > 0) &&
         !tunnelState.isConnected &&
         !tunnelState.isBusy
 
@@ -688,9 +896,9 @@ fun FamilyVpnScreenContent(
                         FilledTonalIconButton(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onRefreshFreeServers()
+                                onRefreshServers()
                             },
-                            enabled = !isLoadingFreeServers,
+                            enabled = !isLoadingServers,
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -699,7 +907,7 @@ fun FamilyVpnScreenContent(
                                 onTargetBoundsChanged(WalkthroughTarget.REFRESH_BUTTON, coords.boundsInRoot())
                             }
                         ) {
-                            if (isLoadingFreeServers) {
+                            if (isLoadingServers) {
                                 LoadingIndicator(
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(22.dp)
@@ -707,7 +915,7 @@ fun FamilyVpnScreenContent(
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Refresh free servers",
+                                    contentDescription = "Refresh servers",
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -758,11 +966,11 @@ fun FamilyVpnScreenContent(
                         tunnelState.isConnected ->
                             tunnelState.activeServerName ?: "Your connection is protected"
                         tunnelState.status == VpnConnectionStatus.CONNECTING ->
-                            tunnelState.statusDetail ?: "Finding fastest server..."
+                            tunnelState.statusDetail ?: "Finding fastest Stealth server..."
                         tunnelState.status == VpnConnectionStatus.DISCONNECTING ->
                             "Closing VPN tunnel..."
                         selectedSource == SelectedServerSource.SMART_AUTO ->
-                            "Smart Auto picks the fastest server for you"
+                            "Stealth REALITY • Picks fastest server for Myanmar"
                         else ->
                             "Tap the button below to connect"
                     }
@@ -815,26 +1023,32 @@ fun FamilyVpnScreenContent(
                             showTryNextAction = showTryNextAction,
                             onTryNext = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTryNextFreeServer()
+                                onTryNextFastest()
                             }
                         )
                     }
 
                     NativeLocationCard(
                         selectedSource = selectedSource,
+                        selectedStealthServer = selectedStealthServer,
                         selectedFreeServer = selectedFreeServer,
                         selectedWireGuardProfile = selectedWireGuardProfile,
                         tunnelState = tunnelState,
+                        stealthServerCount = stealthServerCount,
                         freeServerCount = freeServerCount,
-                        isLoadingFreeServers = isLoadingFreeServers,
+                        isLoadingServers = isLoadingServers,
                         modifier = Modifier.onGloballyPositioned { coords ->
                             onTargetBoundsChanged(WalkthroughTarget.SERVER_CARD, coords.boundsInRoot())
                         },
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenServerBrowser(
-                                if (selectedSource == SelectedServerSource.WIREGUARD) 1 else 0
-                            )
+                            val tab = when (selectedSource) {
+                                SelectedServerSource.SMART_AUTO,
+                                SelectedServerSource.STEALTH_SERVER -> 0
+                                SelectedServerSource.FREE_SERVER -> 1
+                                SelectedServerSource.WIREGUARD -> 2
+                            }
+                            onOpenServerBrowser(tab)
                         }
                     )
                 }
@@ -847,7 +1061,7 @@ fun FamilyVpnScreenContent(
 @Composable
 private fun NativeStatusPill(
     status: VpnConnectionStatus,
-    isReconnecting: Boolean
+    isReconnecting: Boolean,
 ) {
     val statusColors = LocalVpnStatusColors.current
 
@@ -945,13 +1159,12 @@ private fun NativeStatusPill(
 private fun NativeLivelyPowerButton(
     status: VpnConnectionStatus,
     onClick: () -> Unit,
-    onButtonBoundsChanged: (Rect) -> Unit = {}
+    onButtonBoundsChanged: (Rect) -> Unit = {},
 ) {
     val statusColors = LocalVpnStatusColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    // Pure flat Material 3 Expressive organic polygons (100% normalized to [0..1])
     val idleSquircle = remember {
         RoundedPolygon.rectangle(
             width = 1f,
@@ -1065,7 +1278,6 @@ private fun NativeLivelyPowerButton(
         modifier = Modifier.size(212.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle flat tonal breathing backdrop only while connecting (no shadow, no gradient, no neon)
         if (status == VpnConnectionStatus.CONNECTING || status == VpnConnectionStatus.DISCONNECTING) {
             Box(
                 modifier = Modifier
@@ -1149,15 +1361,24 @@ private fun NativeLivelyPowerButton(
 @Composable
 private fun NativeLocationCard(
     selectedSource: SelectedServerSource,
+    selectedStealthServer: VlessServer?,
     selectedFreeServer: FreeVpnServer?,
     selectedWireGuardProfile: VpnProfile?,
     tunnelState: VpnTunnelState,
+    stealthServerCount: Int,
     freeServerCount: Int,
-    isLoadingFreeServers: Boolean,
+    isLoadingServers: Boolean,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
-    val displayedFreeServer = when {
+    val activeStealth = when {
+        tunnelState.activeStealthServer != null && selectedSource != SelectedServerSource.WIREGUARD ->
+            tunnelState.activeStealthServer
+        selectedSource == SelectedServerSource.STEALTH_SERVER -> selectedStealthServer
+        else -> null
+    }
+
+    val activeFree = when {
         tunnelState.activeFreeServer != null && selectedSource != SelectedServerSource.WIREGUARD ->
             tunnelState.activeFreeServer
         selectedSource == SelectedServerSource.FREE_SERVER -> selectedFreeServer
@@ -1165,22 +1386,35 @@ private fun NativeLocationCard(
     }
 
     val protocolText = when {
+        tunnelState.activeProtocol == VpnProtocol.VLESS_REALITY ->
+            activeStealth?.securityBadge ?: "REALITY"
         tunnelState.activeProtocol == VpnProtocol.OPENVPN -> "OpenVPN"
         tunnelState.activeProtocol == VpnProtocol.WIREGUARD -> "WireGuard"
         selectedSource == SelectedServerSource.WIREGUARD -> "WireGuard"
-        else -> "OpenVPN"
+        selectedSource == SelectedServerSource.FREE_SERVER -> "OpenVPN"
+        selectedSource == SelectedServerSource.STEALTH_SERVER ->
+            activeStealth?.securityBadge ?: "REALITY"
+        else -> "REALITY"
+    }
+
+    val activePingMs: Int? = when {
+        selectedSource == SelectedServerSource.WIREGUARD -> null
+        activeStealth?.measuredDelayMs != null -> activeStealth.measuredDelayMs
+        activeFree?.effectivePingMs != null -> activeFree.effectivePingMs
+        else -> null
     }
 
     val latencyText = when {
         selectedSource == SelectedServerSource.WIREGUARD -> "Direct"
-        displayedFreeServer?.effectivePingMs != null -> "${displayedFreeServer.effectivePingMs} ms"
+        activePingMs != null -> "$activePingMs ms"
         selectedSource == SelectedServerSource.SMART_AUTO -> "Auto"
-        else -> "--"
+        else -> "—"
     }
 
-    val speedOrAutoText = when {
-        selectedSource == SelectedServerSource.SMART_AUTO -> "Auto-switch"
-        displayedFreeServer != null -> displayedFreeServer.formattedSpeed
+    val modeOrSpeedText = when {
+        selectedSource == SelectedServerSource.SMART_AUTO -> "DPI Bypass"
+        activeStealth != null -> if (activeStealth.isCustom) "Private" else "Stealth"
+        activeFree != null -> activeFree.formattedSpeed
         else -> "Private"
     }
 
@@ -1197,13 +1431,17 @@ private fun NativeLocationCard(
     val titleText = when {
         selectedSource == SelectedServerSource.WIREGUARD ->
             selectedWireGuardProfile?.name ?: "Private WireGuard"
-        selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer != null ->
-            "Smart Auto • ${displayedFreeServer.countryLong}"
+        selectedSource == SelectedServerSource.SMART_AUTO && activeStealth != null ->
+            "Smart Auto • ${activeStealth.countryHint}"
+        selectedSource == SelectedServerSource.SMART_AUTO && activeFree != null ->
+            "Smart Auto • ${activeFree.countryLong}"
         selectedSource == SelectedServerSource.SMART_AUTO ->
-            "Smart Auto (Fastest)"
-        displayedFreeServer != null ->
-            displayedFreeServer.countryLong
-        isLoadingFreeServers ->
+            "Smart Auto (Stealth)"
+        activeStealth != null ->
+            activeStealth.name
+        activeFree != null ->
+            activeFree.countryLong
+        isLoadingServers ->
             "Loading servers..."
         else ->
             "Choose location"
@@ -1212,15 +1450,21 @@ private fun NativeLocationCard(
     val subtitleText = when {
         selectedSource == SelectedServerSource.WIREGUARD ->
             "Private WireGuard config"
-        selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer != null ->
-            "${displayedFreeServer.hostName} • Auto-reconnect"
-        selectedSource == SelectedServerSource.SMART_AUTO ->
-            if (freeServerCount > 0) "$freeServerCount free servers available"
-            else "Tests & picks fastest server"
-        displayedFreeServer != null ->
-            "${displayedFreeServer.hostName} • ${displayedFreeServer.transportProtocol}"
+        selectedSource == SelectedServerSource.SMART_AUTO && activeStealth != null ->
+            "${activeStealth.host} • VLESS ${activeStealth.securityBadge}"
+        selectedSource == SelectedServerSource.SMART_AUTO && activeFree != null ->
+            "${activeFree.hostName} • Auto-reconnect"
+        selectedSource == SelectedServerSource.SMART_AUTO -> {
+            val total = stealthServerCount + freeServerCount
+            if (total > 0) "$stealthServerCount Stealth + $freeServerCount backup relays"
+            else "Tests & picks fastest Stealth server"
+        }
+        activeStealth != null ->
+            "${activeStealth.host}:${activeStealth.port} • ${activeStealth.sni}"
+        activeFree != null ->
+            "${activeFree.hostName} • ${activeFree.transportProtocol}"
         else ->
-            "Tap to browse free servers"
+            "Tap to browse Stealth or paste vless://"
     }
 
     Surface(
@@ -1240,7 +1484,7 @@ private fun NativeLocationCard(
                     modifier = Modifier.size(48.dp),
                     shape = CircleShape,
                     color = when {
-                        selectedSource == SelectedServerSource.SMART_AUTO && displayedFreeServer == null ->
+                        selectedSource == SelectedServerSource.SMART_AUTO && activeStealth == null && activeFree == null ->
                             MaterialTheme.colorScheme.primaryContainer
                         selectedSource == SelectedServerSource.WIREGUARD ->
                             MaterialTheme.colorScheme.secondaryContainer
@@ -1257,9 +1501,15 @@ private fun NativeLocationCard(
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
-                            displayedFreeServer != null -> {
+                            activeStealth != null -> {
                                 Text(
-                                    text = displayedFreeServer.flagEmoji,
+                                    text = activeStealth.flagEmoji,
+                                    fontSize = 24.sp
+                                )
+                            }
+                            activeFree != null -> {
+                                Text(
+                                    text = activeFree.flagEmoji,
                                     fontSize = 24.sp
                                 )
                             }
@@ -1340,9 +1590,9 @@ private fun NativeLocationCard(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (selectedSource != SelectedServerSource.WIREGUARD && displayedFreeServer?.effectivePingMs != null) {
+                    if (activePingMs != null) {
                         SignalBars(
-                            pingMs = displayedFreeServer.effectivePingMs,
+                            pingMs = activePingMs,
                             modifier = Modifier.padding(end = 6.dp)
                         )
                     }
@@ -1356,8 +1606,8 @@ private fun NativeLocationCard(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
                 MetricItem(
-                    label = if (selectedSource == SelectedServerSource.SMART_AUTO) "Mode" else "Speed",
-                    value = speedOrAutoText,
+                    label = if (selectedSource == SelectedServerSource.FREE_SERVER) "Speed" else "Mode",
+                    value = modeOrSpeedText,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1369,7 +1619,7 @@ private fun NativeLocationCard(
 private fun MetricItem(
     label: String,
     value: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier,
@@ -1396,7 +1646,7 @@ private fun NativeStatusBanner(
     message: String,
     isError: Boolean,
     showTryNextAction: Boolean,
-    onTryNext: () -> Unit
+    onTryNext: () -> Unit,
 ) {
     val containerColor = if (isError) {
         MaterialTheme.colorScheme.errorContainer
@@ -1448,7 +1698,7 @@ private fun NativeStatusBanner(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Auto-find fastest",
+                        text = "Auto-find fastest Stealth",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -1475,13 +1725,13 @@ fun ProtocolBadge(text: String) {
 @Composable
 fun SignalBars(
     pingMs: Int?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val activeBars = when {
         pingMs == null -> 1
-        pingMs <= 35 -> 4
-        pingMs <= 80 -> 3
-        pingMs <= 160 -> 2
+        pingMs <= 80 -> 4
+        pingMs <= 200 -> 3
+        pingMs <= 450 -> 2
         else -> 1
     }
     val activeColor = pingQualityColor(pingMs)
@@ -1510,8 +1760,8 @@ fun pingQualityColor(pingMs: Int?): Color {
     val statusColors = LocalVpnStatusColors.current
     return when {
         pingMs == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        pingMs <= 50 -> statusColors.signalGood
-        pingMs <= 150 -> statusColors.signalMedium
+        pingMs <= 180 -> statusColors.signalGood
+        pingMs <= 450 -> statusColors.signalMedium
         else -> statusColors.signalWeak
     }
 }
@@ -1523,7 +1773,7 @@ private fun formatDuration(totalSeconds: Long): String {
     return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
 }
 
-@Preview(name = "Wallpaper Warm Coral (Light)", showSystemUi = true)
+@Preview(name = "Stealth Smart Auto (Light)", showSystemUi = true)
 @Composable
 private fun FamilyVpnWallpaperLightPreview() {
     val warmWallpaperScheme = lightColorScheme(
@@ -1549,79 +1799,78 @@ private fun FamilyVpnWallpaperLightPreview() {
         outline = Color(0xFF857371),
         outlineVariant = Color(0xFFD8C2BF)
     )
-    val sampleServer = FreeVpnServer(
-        id = "public-vpn-252-219.100.37.175",
-        hostName = "public-vpn-252",
-        ip = "219.100.37.175",
-        score = 2939200,
-        pingMs = 16,
-        speedBps = 249_247_410L,
-        countryLong = "Japan",
-        countryShort = "JP",
-        sessions = 49,
-        uptimeMs = 4756023521L,
-        operator = "Academic",
-        ovpnConfig = "",
-        transportProtocol = "TCP"
-    )
     FamilyVpnTheme(darkTheme = false, dynamicColor = false, colorSchemeOverride = warmWallpaperScheme) {
         FamilyVpnScreenContent(
             tunnelState = VpnTunnelState(status = VpnConnectionStatus.DISCONNECTED),
             selectedSource = SelectedServerSource.SMART_AUTO,
-            selectedFreeServer = sampleServer,
+            selectedStealthServer = null,
+            selectedFreeServer = null,
             selectedWireGuardProfile = null,
+            stealthServerCount = 80,
             freeServerCount = 97,
-            isLoadingFreeServers = false,
+            isLoadingServers = false,
             localStatusMessage = null,
             onTogglePower = {},
             onOpenServerBrowser = {},
-            onRefreshFreeServers = {},
+            onRefreshServers = {},
             onOpenGuide = {},
-            onTryNextFreeServer = {}
+            onTryNextFastest = {}
         )
     }
 }
 
-@Preview(name = "Lively Connected (Dark)", showSystemUi = true)
+@Preview(name = "Stealth Connected (Dark)", showSystemUi = true)
 @Composable
 private fun FamilyVpnDarkConnectedPreview() {
-    val sampleServer = FreeVpnServer(
-        id = "public-vpn-120-219.100.37.101",
-        hostName = "public-vpn-120",
-        ip = "219.100.37.101",
-        score = 2759801,
-        pingMs = 19,
-        speedBps = 469_463_512L,
-        countryLong = "Japan",
-        countryShort = "JP",
-        sessions = 105,
-        uptimeMs = 4756064078L,
-        operator = "Academic",
-        ovpnConfig = "",
-        transportProtocol = "TCP",
-        measuredPingMs = 14
+    val sampleStealth = VlessServer(
+        id = "vless-1.2.3.4-443-abc",
+        protocol = "vless",
+        name = "Singapore Stealth",
+        flagEmoji = "🇸🇬",
+        countryHint = "Singapore",
+        host = "sg-relay.example.net",
+        port = 443,
+        credential = "00000000-0000-0000-0000-000000000000",
+        security = "reality",
+        sni = "www.microsoft.com",
+        publicKey = "demoKey",
+        shortId = "abcd",
+        spiderX = "/",
+        fingerprint = "chrome",
+        flow = "xtls-rprx-vision",
+        network = "tcp",
+        path = "/",
+        headerHost = "",
+        serviceName = "",
+        alpn = emptyList(),
+        allowInsecure = false,
+        encryption = "none",
+        rawUri = "",
+        measuredDelayMs = 68,
     )
     FamilyVpnTheme(darkTheme = true, dynamicColor = false) {
         FamilyVpnScreenContent(
             tunnelState = VpnTunnelState(
                 status = VpnConnectionStatus.CONNECTED,
-                activeProtocol = VpnProtocol.OPENVPN,
-                activeServerName = sampleServer.displayName,
-                activeFreeServer = sampleServer,
+                activeProtocol = VpnProtocol.VLESS_REALITY,
+                activeServerName = sampleStealth.displayName,
+                activeStealthServer = sampleStealth,
                 isAutoSelected = true,
                 connectedSinceMillis = System.currentTimeMillis() - 872_000L
             ),
             selectedSource = SelectedServerSource.SMART_AUTO,
-            selectedFreeServer = sampleServer,
+            selectedStealthServer = sampleStealth,
+            selectedFreeServer = null,
             selectedWireGuardProfile = null,
+            stealthServerCount = 80,
             freeServerCount = 97,
-            isLoadingFreeServers = false,
+            isLoadingServers = false,
             localStatusMessage = null,
             onTogglePower = {},
             onOpenServerBrowser = {},
-            onRefreshFreeServers = {},
+            onRefreshServers = {},
             onOpenGuide = {},
-            onTryNextFreeServer = {}
+            onTryNextFastest = {}
         )
     }
 }

@@ -21,8 +21,13 @@ android {
         applicationId = "com.family.vpn"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.3.1"
+        versionCode = 7
+        versionName = "1.4"
+
+        ndk {
+            // Covers 100% of real Android phones & tablets (64-bit & 32-bit ARM) while keeping APK ~36 MB
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -113,4 +118,7 @@ dependencies {
 
     // OpenVPN Android tunnel library (used for VPN Gate free servers)
     implementation("io.github.tim06:openvpn:1.1.3")
+
+    // Xray-core Android library (VLESS + REALITY / Trojan DPI-bypass engine)
+    implementation(files("libs/libv2ray.aar"))
 }
