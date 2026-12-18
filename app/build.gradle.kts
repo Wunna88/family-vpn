@@ -21,8 +21,8 @@ android {
         applicationId = "com.family.vpn"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.2.1"
     }
 
     signingConfigs {
@@ -40,6 +40,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -50,6 +54,22 @@ android {
             signingConfigs.findByName("release")?.let {
                 signingConfig = it
             }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Compress native libraries across all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64)
+            // for smaller universal APK (~15 MB) and broad compatibility across Android 7-16 phones & tablets.
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "META-INF/*.version",
+                "META-INF/androidx/**",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*"
+            )
         }
     }
 
