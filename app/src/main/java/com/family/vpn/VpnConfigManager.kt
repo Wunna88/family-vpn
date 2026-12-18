@@ -145,6 +145,6 @@ class VpnConfigManager(private val context: Context) {
         private const val KEY_SELECTED_PROFILE = "selected_profile"
         private const val KEY_SELECTED_FREE_SERVER_ID = "selected_free_server_id"
         private const val KEY_SELECTED_SOURCE = "selected_server_source"
-        private const val KEY_HIDE_START_GUIDE = "hide_myanmar_walkthrough_v3"
+        private const val KEY_HIDE_START_GUIDE = "hide_myanmar_walkthrough_v4"
     }
 }

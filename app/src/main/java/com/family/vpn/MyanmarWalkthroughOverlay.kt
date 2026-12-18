@@ -1,13 +1,6 @@
 package com.family.vpn
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,9 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,10 +51,8 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.family.vpn.ui.theme.VpnColors
 
 enum class WalkthroughTarget {
     POWER_BUTTON,
@@ -87,20 +76,20 @@ private data class WalkthroughStep(
 private val NATURAL_MYANMAR_STEPS = listOf(
     WalkthroughStep(
         target = WalkthroughTarget.POWER_BUTTON,
-        title = "ဒီခလုတ်ကို နှိပ်ပြီး ချိတ်ပါ",
-        body = "အလယ်က ခလုတ်ကြီးကို တစ်ချက်နှိပ်လိုက်ရုံပါပဲ။ အမြန်ဆုံး ဆာဗာကို သူ့ဘာသာ ရှာချိတ်ပေးမှာပါ။ ပထမဆုံးအကြိမ် OK တောင်းရင် OK နှိပ်ပေးပါနော်။",
+        title = "VPN ချိတ်ဆက်ရန် နှိပ်ပါ",
+        body = "အလယ်ခလုတ်ကို တစ်ချက်နှိပ်ရုံဖြင့် အမြန်ဆုံးဆာဗာကို အလိုအလျောက် ရှာဖွေချိတ်ဆက်ပေးပါမည်။ ပထမဆုံးအကြိမ် ခွင့်ပြုချက်တောင်းပါက OK နှိပ်ပေးပါ။",
         shape = SpotlightShape.SQUIRCLE
     ),
     WalkthroughStep(
         target = WalkthroughTarget.SERVER_CARD,
-        title = "နိုင်ငံရွေးဖို့နဲ့ အလိုအလျောက် ပြန်ချိတ်စနစ်",
-        body = "Smart Auto ထားထားရင် လိုင်းပြတ်သွားတဲ့အခါ သူ့ဘာသာ ဆာဗာအသစ် ပြန်ချိတ်ပေးပါတယ်။ Japan၊ Thailand စတဲ့ နိုင်ငံတွေ ပြောင်းချင်ရင်လည်း ဒီကတ်ကို နှိပ်ပြီး ရွေးနိုင်ပါတယ်။",
+        title = "ဆာဗာနှင့် နိုင်ငံရွေးချယ်ရန်",
+        body = "Smart Auto ရွေးထားပါက လိုင်းပြတ်သွားချိန်တွင် ဆာဗာအသစ်သို့ အလိုအလျောက် ပြောင်းချိတ်ပေးပါသည်။ နိုင်ငံပြောင်းလိုပါက ဤကတ်ကို နှိပ်ပြီး ရွေးနိုင်ပါသည်။",
         shape = SpotlightShape.ROUNDED_CARD
     ),
     WalkthroughStep(
         target = WalkthroughTarget.REFRESH_BUTTON,
-        title = "ဆာဗာအသစ် ရှာဖို့နဲ့ Battery အကြံပြုချက်",
-        body = "ဆာဗာအသစ်တွေ ပြန်ရှာချင်ရင် ဒီခလုတ်ကို နှိပ်ပါ။ ဖုန်း Settings → Battery ထဲမှာ Family VPN ကို Unrestricted ထားပေးရင် နောက်ကွယ်မှာ မပိတ်ဘဲ ပိုတည်ငြိမ်ပါတယ်။",
+        title = "ဆာဗာစာရင်း အသစ်ယူရန်",
+        body = "ဆာဗာအသစ်များ ထပ်မံရှာဖွေလိုပါက ဤခလုတ်ကို နှိပ်ပါ။ နောက်ကွယ်တွင် မပိတ်စေရန် ဖုန်း Settings → Battery တွင် Family VPN ကို Unrestricted ထားပေးနိုင်ပါသည်။",
         shape = SpotlightShape.CIRCLE
     )
 )
@@ -117,17 +106,7 @@ fun MyanmarWalkthroughOverlay(
 
     val step = NATURAL_MYANMAR_STEPS[stepIndex]
     val density = LocalDensity.current
-
-    val infiniteTransition = rememberInfiniteTransition(label = "spotlightPulse")
-    val ringPulse by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "ringPulse"
-    )
+    val highlightColor = MaterialTheme.colorScheme.primary
 
     BoxWithConstraints(
         modifier = Modifier
@@ -166,8 +145,8 @@ fun MyanmarWalkthroughOverlay(
         val cutHeight = (bottom - top).coerceAtLeast(1f)
         val targetCornerPx = when (step.shape) {
             SpotlightShape.CIRCLE -> maxOf(cutWidth, cutHeight) / 2f
-            SpotlightShape.SQUIRCLE -> with(density) { 64.dp.toPx() }
-            SpotlightShape.ROUNDED_CARD -> with(density) { 30.dp.toPx() }
+            SpotlightShape.SQUIRCLE -> with(density) { 54.dp.toPx() }
+            SpotlightShape.ROUNDED_CARD -> with(density) { 28.dp.toPx() }
         }
         val cornerRadiusPx by animateFloatAsState(targetCornerPx, spatialSpec, label = "cutCorner")
 
@@ -176,7 +155,7 @@ fun MyanmarWalkthroughOverlay(
                 .fillMaxSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
         ) {
-            drawRect(color = Color(0xCC040814))
+            drawRect(color = Color.Black.copy(alpha = 0.62f))
 
             if (step.shape == SpotlightShape.CIRCLE) {
                 val cx = (left + right) / 2f
@@ -190,14 +169,8 @@ fun MyanmarWalkthroughOverlay(
                     blendMode = BlendMode.Clear
                 )
                 drawCircle(
-                    color = VpnColors.AccentCyan.copy(alpha = 0.88f),
+                    color = highlightColor,
                     radius = radius,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = 2.5.dp.toPx())
-                )
-                drawCircle(
-                    color = VpnColors.AccentCyan.copy(alpha = 0.35f * (1f - ringPulse)),
-                    radius = radius + (10.dp.toPx() * ringPulse),
                     center = Offset(cx, cy),
                     style = Stroke(width = 2.dp.toPx())
                 )
@@ -214,18 +187,10 @@ fun MyanmarWalkthroughOverlay(
                     blendMode = BlendMode.Clear
                 )
                 drawRoundRect(
-                    color = VpnColors.AccentCyan.copy(alpha = 0.88f),
+                    color = highlightColor,
                     topLeft = topLeft,
                     size = rectSize,
                     cornerRadius = cr,
-                    style = Stroke(width = 2.5.dp.toPx())
-                )
-                val expand = 7.dp.toPx() * ringPulse
-                drawRoundRect(
-                    color = VpnColors.AccentCyan.copy(alpha = 0.35f * (1f - ringPulse)),
-                    topLeft = Offset(left - expand, top - expand),
-                    size = Size(cutWidth + expand * 2f, cutHeight + expand * 2f),
-                    cornerRadius = CornerRadius(cornerRadiusPx + expand, cornerRadiusPx + expand),
                     style = Stroke(width = 2.dp.toPx())
                 )
             }
@@ -249,16 +214,16 @@ fun MyanmarWalkthroughOverlay(
                     .widthIn(max = 440.dp)
                     .fillMaxWidth()
                     .padding(top = topExtraPadding),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, VpnColors.AccentCyan.copy(alpha = 0.45f)),
-                shadowElevation = 18.dp
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                        .padding(horizontal = 22.dp, vertical = 20.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -269,17 +234,17 @@ fun MyanmarWalkthroughOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            NATURAL_MYANMAR_STEPS.forEachIndexed { index, _ ->
+                            NATURAL_MYANMAR_STEPS.indices.forEach { idx ->
                                 Box(
                                     modifier = Modifier
                                         .height(6.dp)
-                                        .width(if (index == stepIndex) 22.dp else 6.dp)
+                                        .width(if (idx == stepIndex) 20.dp else 6.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (index == stepIndex) {
-                                                VpnColors.AccentCyan
+                                            if (idx == stepIndex) {
+                                                MaterialTheme.colorScheme.primary
                                             } else {
-                                                VpnColors.SurfaceBorder
+                                                MaterialTheme.colorScheme.outlineVariant
                                             }
                                         )
                                 )
@@ -288,7 +253,7 @@ fun MyanmarWalkthroughOverlay(
                             Text(
                                 text = "${stepIndex + 1} / ${NATURAL_MYANMAR_STEPS.size}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = VpnColors.TextMuted
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -297,34 +262,32 @@ fun MyanmarWalkthroughOverlay(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "ကျော်မယ်",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VpnColors.TextSecondary
+                                text = "ကျော်ရန်",
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
                         text = step.title,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = VpnColors.TextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
                         text = step.body,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.5.sp,
-                            lineHeight = 21.sp
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 22.sp
                         ),
-                        color = VpnColors.TextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Row(
                         modifier = Modifier
@@ -336,22 +299,17 @@ fun MyanmarWalkthroughOverlay(
                         Checkbox(
                             checked = dontShowAgain,
                             onCheckedChange = { dontShowAgain = it },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = VpnColors.AccentBlue,
-                                uncheckedColor = VpnColors.TextMuted,
-                                checkmarkColor = Color.White
-                            ),
                             modifier = Modifier.size(36.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "နောက်တစ်ခါ မပြတော့ပါနဲ့",
+                            text = "Don't show this again",
                             style = MaterialTheme.typography.bodySmall,
-                            color = VpnColors.TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -360,10 +318,7 @@ fun MyanmarWalkthroughOverlay(
                     ) {
                         if (stepIndex > 0) {
                             TextButton(onClick = { stepIndex-- }) {
-                                Text(
-                                    text = "နောက်ပြန်",
-                                    color = VpnColors.TextSecondary
-                                )
+                                Text(text = "နောက်သို့")
                             }
                         } else {
                             Spacer(modifier = Modifier.width(1.dp))
@@ -379,16 +334,11 @@ fun MyanmarWalkthroughOverlay(
                                 }
                             },
                             shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = VpnColors.AccentBlue,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                text = if (isLastStep) "စသုံးမယ်" else "ရှေ့ဆက်",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                text = if (isLastStep) "ပြီးပါပြီ" else "ရှေ့သို့",
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }

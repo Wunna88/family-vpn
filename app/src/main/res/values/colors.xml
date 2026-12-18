@@ -1,4 +1,4 @@
 <resources>
-    <color name="vpn_window_bg">#090E1A</color>
-    <color name="ic_launcher_bg">#0F1A33</color>
+    <color name="vpn_window_bg">#F8F9FA</color>
+    <color name="ic_launcher_bg">#0B57D0</color>
 </resources>

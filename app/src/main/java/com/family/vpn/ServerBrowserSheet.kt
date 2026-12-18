@@ -1,8 +1,5 @@
 package com.family.vpn
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +28,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,15 +54,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.family.vpn.ui.theme.VpnColors
 
 enum class FreeServerSort(val label: String) {
     BEST("Best"),
@@ -141,9 +134,8 @@ fun ServerBrowserSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = VpnColors.BackgroundDeep,
-        contentColor = VpnColors.TextPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.65f)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -157,17 +149,17 @@ fun ServerBrowserSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Select Location",
+                        text = "Select location",
                         style = MaterialTheme.typography.titleLarge,
-                        color = VpnColors.TextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     if (lastUpdatedLabel != null && selectedTab == 0) {
                         Text(
-                            text = "VPN Gate public relays • Updated $lastUpdatedLabel",
+                            text = "VPN Gate relays • Updated $lastUpdatedLabel",
                             style = MaterialTheme.typography.labelSmall,
-                            color = VpnColors.TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -177,14 +169,13 @@ fun ServerBrowserSheet(
                         enabled = !isLoadingFreeServers,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = VpnColors.TextPrimary
-                        ),
-                        modifier = Modifier.size(44.dp)
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     ) {
                         if (isLoadingFreeServers) {
                             LoadingIndicator(
-                                color = VpnColors.AccentCyan,
-                                modifier = Modifier.size(24.dp)
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
                         } else {
                             Icon(
@@ -199,14 +190,15 @@ fun ServerBrowserSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Expressive Pill Segmented Switcher
+            // Flat Google Native Pill Segmented Switcher
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, VpnColors.SurfaceBorder)
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
                 Row(
                     modifier = Modifier
@@ -237,34 +229,26 @@ fun ServerBrowserSheet(
                     filteredServers = filteredFreeServers,
                     countryCounts = countryCounts,
                     searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
                     selectedCountryCode = selectedCountryCode,
-                    onSelectCountryCode = { selectedCountryCode = it },
                     sortMode = sortMode,
-                    onSelectSortMode = { sortMode = it },
                     isLoading = isLoadingFreeServers,
                     errorMessage = freeServersError,
                     isSmartAutoSelected = selectedSource == SelectedServerSource.SMART_AUTO,
-                    selectedFreeServerId = if (selectedSource == SelectedServerSource.FREE_SERVER) {
-                        selectedFreeServerId
-                    } else {
-                        null
-                    },
+                    selectedFreeServerId = if (selectedSource == SelectedServerSource.FREE_SERVER) selectedFreeServerId else null,
+                    onSearchQueryChange = { searchQuery = it },
+                    onSelectCountryCode = { selectedCountryCode = it },
+                    onSelectSortMode = { sortMode = it },
                     onSelectSmartAuto = onSelectSmartAuto,
                     onSelectServer = onSelectFreeServer,
-                    onRefresh = onRefreshFreeServers
+                    onRetry = onRefreshFreeServers
                 )
             } else {
                 WireGuardTabContent(
                     profiles = wireGuardProfiles,
-                    selectedProfileName = if (selectedSource == SelectedServerSource.WIREGUARD) {
-                        selectedWireGuardName
-                    } else {
-                        null
-                    },
+                    selectedProfileName = if (selectedSource == SelectedServerSource.WIREGUARD) selectedWireGuardName else null,
                     onSelectProfile = onSelectWireGuardProfile,
-                    onImport = onImportWireGuard,
-                    onPaste = onPasteWireGuard
+                    onImportWireGuard = onImportWireGuard,
+                    onPasteWireGuard = onPasteWireGuard
                 )
             }
         }
@@ -281,25 +265,33 @@ private fun SegmentedTabButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.height(44.dp),
+        modifier = modifier,
         shape = CircleShape,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) VpnColors.AccentCyan else VpnColors.TextSecondary,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (selected) VpnColors.TextPrimary else VpnColors.TextSecondary
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -312,44 +304,38 @@ private fun FreeServersTabContent(
     filteredServers: List<FreeVpnServer>,
     countryCounts: List<Triple<String, String, Int>>,
     searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
     selectedCountryCode: String?,
-    onSelectCountryCode: (String?) -> Unit,
     sortMode: FreeServerSort,
-    onSelectSortMode: (FreeServerSort) -> Unit,
     isLoading: Boolean,
     errorMessage: String?,
     isSmartAutoSelected: Boolean,
     selectedFreeServerId: String?,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectCountryCode: (String?) -> Unit,
+    onSelectSortMode: (FreeServerSort) -> Unit,
     onSelectSmartAuto: () -> Unit,
     onSelectServer: (FreeVpnServer) -> Unit,
-    onRefresh: () -> Unit
+    onRetry: () -> Unit
 ) {
-    val chipColors = FilterChipDefaults.filterChipColors(
-        containerColor = VpnColors.SurfaceCard,
-        labelColor = VpnColors.TextSecondary,
-        selectedContainerColor = VpnColors.AccentBlue.copy(alpha = 0.22f),
-        selectedLabelColor = VpnColors.TextPrimary
-    )
-
     Column(modifier = Modifier.fillMaxWidth()) {
+        // Google Native Pill Search Bar
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             placeholder = {
                 Text(
-                    text = "Search country, host, or IP...",
-                    color = VpnColors.TextMuted
+                    text = "Search country, host, or IP",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = VpnColors.TextSecondary
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             trailingIcon = {
@@ -357,21 +343,18 @@ private fun FreeServersTabContent(
                     IconButton(onClick = { onSearchQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Clear search",
-                            tint = VpnColors.TextSecondary
+                            contentDescription = "Clear search"
                         )
                     }
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = CircleShape,
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = VpnColors.SurfaceCard,
-                unfocusedContainerColor = VpnColors.SurfaceCard,
-                focusedBorderColor = VpnColors.AccentBlue,
-                unfocusedBorderColor = VpnColors.SurfaceBorder,
-                focusedTextColor = VpnColors.TextPrimary,
-                unfocusedTextColor = VpnColors.TextPrimary
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = Color.Transparent
             )
         )
 
@@ -384,14 +367,7 @@ private fun FreeServersTabContent(
                     FilterChip(
                         selected = selectedCountryCode == null,
                         onClick = { onSelectCountryCode(null) },
-                        label = { Text("All (${freeServers.size})") },
-                        colors = chipColors,
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selectedCountryCode == null,
-                            borderColor = VpnColors.SurfaceBorder,
-                            selectedBorderColor = VpnColors.AccentBlue
-                        )
+                        label = { Text("All (${freeServers.size})") }
                     )
                 }
                 items(countryCounts, key = { it.first }) { (code, countryName, count) ->
@@ -401,14 +377,7 @@ private fun FreeServersTabContent(
                         onClick = {
                             onSelectCountryCode(if (isSelected) null else code)
                         },
-                        label = { Text("${countryCodeToFlag(code)} $countryName ($count)") },
-                        colors = chipColors,
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = isSelected,
-                            borderColor = VpnColors.SurfaceBorder,
-                            selectedBorderColor = VpnColors.AccentBlue
-                        )
+                        label = { Text("${countryCodeToFlag(code)} $countryName ($count)") }
                     )
                 }
             }
@@ -422,28 +391,20 @@ private fun FreeServersTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Sort:",
+                text = "Sort",
                 style = MaterialTheme.typography.labelMedium,
-                color = VpnColors.TextMuted
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             FreeServerSort.entries.forEach { mode ->
-                val isSelected = sortMode == mode
                 FilterChip(
-                    selected = isSelected,
+                    selected = sortMode == mode,
                     onClick = { onSelectSortMode(mode) },
-                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = chipColors,
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = isSelected,
-                        borderColor = VpnColors.SurfaceBorder,
-                        selectedBorderColor = VpnColors.AccentCyan
-                    )
+                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
                 )
             }
         }
 
-        HorizontalDivider(color = VpnColors.SurfaceBorder.copy(alpha = 0.6f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
         when {
             isLoading && freeServers.isEmpty() -> {
@@ -455,142 +416,178 @@ private fun FreeServersTabContent(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         LoadingIndicator(
-                            color = VpnColors.AccentCyan,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(48.dp)
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = "Fetching free servers...",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = VpnColors.TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
 
-            freeServers.isEmpty() -> {
-                Box(
+            errorMessage != null && freeServers.isEmpty() -> {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = errorMessage ?: "No free servers available right now.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = VpnColors.TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onRefresh,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Retry")
-                        }
-                    }
-                }
-            }
-
-            filteredServers.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "No servers match your filter.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VpnColors.TextSecondary
+                        text = "Couldn't load free servers",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = onRetry,
+                        shape = CircleShape
+                    ) {
+                        Text("Try again")
+                    }
                 }
             }
 
             else -> {
                 LazyColumn(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (searchQuery.isBlank() && selectedCountryCode == null) {
-                        item(key = "smart_auto_quick_pick") {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .clickable { onSelectSmartAuto() },
-                                shape = RoundedCornerShape(18.dp),
-                                color = Color.Transparent,
-                                border = BorderStroke(
-                                    width = if (isSmartAutoSelected) 1.6.dp else 1.dp,
-                                    brush = Brush.horizontalGradient(
-                                        listOf(VpnColors.AccentBlue, VpnColors.AccentCyan)
-                                    )
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(
-                                                    VpnColors.AccentBlue.copy(alpha = if (isSmartAutoSelected) 0.28f else 0.18f),
-                                                    VpnColors.AccentCyan.copy(alpha = if (isSmartAutoSelected) 0.16f else 0.08f)
-                                                )
-                                            )
-                                        )
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(VpnColors.AccentBlue.copy(alpha = 0.3f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Bolt,
-                                            contentDescription = null,
-                                            tint = VpnColors.AccentCyan
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Smart Auto (Fastest & Reliable)",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = VpnColors.TextPrimary
-                                        )
-                                        Text(
-                                            text = "Tests live ping & auto-switches if a relay is busy",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = VpnColors.TextSecondary
-                                        )
-                                    }
-                                    if (isSmartAutoSelected) {
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = "Selected",
-                                            tint = VpnColors.AccentCyan,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    items(filteredServers, key = { it.id }) { server ->
-                        FreeServerRow(
-                            server = server,
-                            isSelected = server.id == selectedFreeServerId,
-                            onClick = { onSelectServer(server) }
+                    item(key = "smart_auto_banner") {
+                        SmartAutoBanner(
+                            isSelected = isSmartAutoSelected,
+                            serverCount = freeServers.size,
+                            onClick = onSelectSmartAuto
                         )
                     }
+
+                    if (filteredServers.isEmpty()) {
+                        item(key = "empty_search") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No servers match your filter.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredServers, key = { it.id }) { server ->
+                            FreeServerRow(
+                                server = server,
+                                isSelected = server.id == selectedFreeServerId,
+                                onClick = { onSelectServer(server) }
+                            )
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartAutoBanner(
+    isSelected: Boolean,
+    serverCount: Int,
+    onClick: () -> Unit
+) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val contentColor = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = CircleShape,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Smart Auto (Recommended)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (serverCount > 0) {
+                        "Tests $serverCount servers & auto-switches if dropped"
+                    } else {
+                        "Finds the fastest reachable server automatically"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2
+                )
+            }
+
+            if (isSelected) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
     }
@@ -602,15 +599,19 @@ private fun FreeServerRow(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) VpnColors.AccentBlue else VpnColors.SurfaceBorder
-        )
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Row(
             modifier = Modifier
@@ -618,70 +619,63 @@ private fun FreeServerRow(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(VpnColors.BackgroundDeep.copy(alpha = 0.65f)),
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
-                Text(
-                    text = server.flagEmoji,
-                    fontSize = 22.sp
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = server.flagEmoji,
+                        fontSize = 20.sp
+                    )
+                }
             }
+
             Spacer(modifier = Modifier.width(12.dp))
+
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = server.countryLong,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = VpnColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    ProtocolBadge(text = server.transportProtocol)
                     Text(
-                        text = "${server.hostName} • ${server.sessions} online",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = VpnColors.TextSecondary,
+                        text = server.countryLong,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = server.formattedPing,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = pingQualityColor(server.effectivePingMs)
-                    )
-                    SignalBars(pingMs = server.effectivePingMs)
+                    ProtocolBadge(server.transportProtocol)
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = server.formattedSpeed,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VpnColors.TextMuted
+                    text = "${server.hostName} • ${server.formattedSpeed} • ${server.sessions} users",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(horizontalAlignment = Alignment.End) {
+                SignalBars(pingMs = server.effectivePingMs)
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = server.formattedPing,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = pingQualityColor(server.effectivePingMs)
+                )
+            }
+
             if (isSelected) {
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = "Selected",
-                    tint = VpnColors.AccentCyan,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -694,8 +688,8 @@ private fun WireGuardTabContent(
     profiles: List<VpnProfile>,
     selectedProfileName: String?,
     onSelectProfile: (VpnProfile) -> Unit,
-    onImport: () -> Unit,
-    onPaste: () -> Unit
+    onImportWireGuard: () -> Unit,
+    onPasteWireGuard: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -707,14 +701,12 @@ private fun WireGuardTabContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
-                onClick = onImport,
+            FilledTonalButton(
+                onClick = onImportWireGuard,
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, VpnColors.SurfaceBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = VpnColors.TextPrimary)
+                shape = CircleShape
             ) {
                 Icon(
                     imageVector = Icons.Default.FileOpen,
@@ -724,14 +716,13 @@ private fun WireGuardTabContent(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Import .conf")
             }
+
             OutlinedButton(
-                onClick = onPaste,
+                onClick = onPasteWireGuard,
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, VpnColors.SurfaceBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = VpnColors.TextPrimary)
+                shape = CircleShape
             ) {
                 Icon(
                     imageVector = Icons.Default.ContentPaste,
@@ -746,40 +737,42 @@ private fun WireGuardTabContent(
         if (profiles.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = VpnColors.SurfaceCard,
-                border = BorderStroke(1.dp, VpnColors.SurfaceBorder)
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(
                         text = "No private WireGuard configs yet",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = VpnColors.TextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Import a .conf file or paste your private WireGuard config for maximum family privacy, or switch to the Free tab to connect right away.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = VpnColors.TextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         } else {
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(profiles, key = { it.name }) { profile ->
                     val isSelected = profile.name == selectedProfileName
                     Surface(
                         onClick = { onSelectProfile(profile) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isSelected) VpnColors.SurfaceElevated else VpnColors.SurfaceCard,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) VpnColors.AccentBlue else VpnColors.SurfaceBorder
-                        )
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
                     ) {
                         Row(
                             modifier = Modifier
@@ -787,39 +780,38 @@ private fun WireGuardTabContent(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(VpnColors.BackgroundDeep.copy(alpha = 0.65f)),
-                                contentAlignment = Alignment.Center
+                            Surface(
+                                modifier = Modifier.size(40.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.VpnKey,
-                                    contentDescription = null,
-                                    tint = VpnColors.AccentCyan,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.VpnKey,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = profile.name,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = VpnColors.TextPrimary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = if (profile.isBuiltIn) "Built-in WireGuard profile" else "Custom WireGuard config",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = VpnColors.TextSecondary
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (isSelected) {
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Selected",
-                                    tint = VpnColors.AccentCyan
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
